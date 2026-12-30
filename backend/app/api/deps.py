@@ -1,13 +1,15 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
-from typing import Callable, Iterable, Set
+from typing import Callable, Optional, Set
 
+import httpx
 from fastapi import Depends, HTTPException, Request, status
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
+from app.core.config import get_settings
 from app.core.database import get_db
 from app.core.security import decode_access_token
 from app.models.core import Permission, Role, RolePermission, User, UserRole
@@ -47,6 +49,28 @@ def load_user_roles_and_permissions(db: Session, user_id: str) -> tuple[Set[str]
     return role_names, perm_codes
 
 
+def _verify_supabase_token(token: str) -> Optional[str]:
+    """Verify a Supabase Auth JWT via /auth/v1/user and return the verified email."""
+    settings = get_settings()
+    if not settings.supabase_configured:
+        return None
+    try:
+        resp = httpx.get(
+            f"{settings.SUPABASE_URL.rstrip('/')}/auth/v1/user",
+            headers={
+                "apikey": settings.SUPABASE_ANON_KEY,
+                "Authorization": f"Bearer {token}",
+            },
+            timeout=5.0,
+        )
+        if resp.status_code != 200:
+            return None
+        data = resp.json()
+        return (data.get("email") or "").lower().strip() or None
+    except Exception:
+        return None
+
+
 def get_current_user(
     request: Request,
     creds: HTTPAuthorizationCredentials | None = Depends(bearer_scheme),
@@ -56,12 +80,19 @@ def get_current_user(
     if not token:
         raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Authentication required.")
 
-    payload = decode_access_token(token)
-    user_id = payload.get("sub")
-    if not user_id:
-        raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Invalid token subject.")
+    user: Optional[User] = None
+    try:
+        payload = decode_access_token(token)
+        user_id = payload.get("sub")
+        if user_id:
+            user = db.get(User, user_id)
+    except HTTPException:
+        # Fallback to Supabase Auth JWT verification when configured
+        sb_email = _verify_supabase_token(token)
+        if not sb_email:
+            raise
+        user = db.execute(select(User).where(User.email == sb_email)).scalar_one_or_none()
 
-    user = db.get(User, user_id)
     if not user or not user.is_active:
         raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Account is inactive or missing.")
 
