@@ -27,6 +27,7 @@ export function CustomersPage() {
   const [rows, setRows] = useState<Customer[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
+  const [modalError, setModalError] = useState<string | null>(null);
   const [success, setSuccess] = useState<string | null>(null);
   const [openAdd, setOpenAdd] = useState(false);
   const [openMerge, setOpenMerge] = useState(false);
@@ -56,7 +57,7 @@ export function CustomersPage() {
   }, [params]);
 
   const onCreate = async (val: CustForm) => {
-    setError(null);
+    setModalError(null);
     try {
       await api.post('/customers', {
         ...val,
@@ -67,13 +68,13 @@ export function CustomersPage() {
       setSuccess('Customer registered successfully.');
       await load();
     } catch (e) {
-      setError(e instanceof Error ? e.message : 'Could not create customer');
+      setModalError(e instanceof Error ? e.message : 'Could not create customer');
     }
   };
 
   const onMerge = async (e: React.FormEvent) => {
     e.preventDefault();
-    setError(null);
+    setModalError(null);
     try {
       const res = await api.post<{ message: string }>('/customers/merge', {
         primary_customer_id: primaryId,
@@ -83,7 +84,7 @@ export function CustomersPage() {
       setOpenMerge(false);
       await load();
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Merge failed');
+      setModalError(err instanceof Error ? err.message : 'Merge failed');
     }
   };
 
@@ -162,7 +163,8 @@ export function CustomersPage() {
         )}
       </Card>
 
-      <Modal open={openAdd} title="Register New Customer" onClose={() => setOpenAdd(false)}>
+      <Modal open={openAdd} title="Register New Customer" onClose={() => { setOpenAdd(false); setModalError(null); }}>
+        <div className="mb-3"><AlertBanner kind="error" message={modalError} onClose={() => setModalError(null)} /></div>
         <form onSubmit={handleSubmit(onCreate)} className="grid grid-cols-1 gap-4 sm:grid-cols-2">
           <Field label="Full Name *" error={errors.full_name?.message}>
             <input {...register('full_name')} className={inputCls} />
@@ -201,7 +203,8 @@ export function CustomersPage() {
         </form>
       </Modal>
 
-      <Modal open={openMerge} title="Merge Duplicate Customer Records" onClose={() => setOpenMerge(false)} maxWidth="max-w-lg">
+      <Modal open={openMerge} title="Merge Duplicate Customer Records" onClose={() => { setOpenMerge(false); setModalError(null); }} maxWidth="max-w-lg">
+        <div className="mb-3"><AlertBanner kind="error" message={modalError} onClose={() => setModalError(null)} /></div>
         <form onSubmit={onMerge} className="space-y-4">
           <Field label="Primary Customer (Keep)">
             <select required value={primaryId} onChange={(e) => setPrimaryId(e.target.value)} className={inputCls}>
