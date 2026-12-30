@@ -1,4 +1,28 @@
-const API_BASE = import.meta.env.VITE_API_BASE_URL || '/api';
+import { generateLocalDownloadBlob, handleLocalRequest } from './localEngine';
+
+const DEFAULT_API_BASE = import.meta.env.VITE_API_BASE_URL || '/api';
+
+export type ApiMode = 'remote' | 'browser';
+
+export function getApiMode(): ApiMode {
+  const saved = localStorage.getItem('optivision_api_mode');
+  if (saved === 'remote' || saved === 'browser') return saved;
+  if (typeof window !== 'undefined' && window.location.hostname.endsWith('github.io')) {
+    return 'browser';
+  }
+  return 'remote';
+}
+
+export function getRemoteApiUrl(): string {
+  return localStorage.getItem('optivision_api_url') || DEFAULT_API_BASE;
+}
+
+export function setServerConfig(mode: ApiMode, remoteUrl?: string) {
+  localStorage.setItem('optivision_api_mode', mode);
+  if (remoteUrl !== undefined) {
+    localStorage.setItem('optivision_api_url', remoteUrl.trim() || DEFAULT_API_BASE);
+  }
+}
 
 export class ApiError extends Error {
   status: number;
@@ -27,6 +51,31 @@ export function setActiveStoreId(id: string | null) {
 }
 
 async function request<T>(path: string, init: RequestInit = {}): Promise<T> {
+  const mode = getApiMode();
+  if (mode === 'browser') {
+    const method = (init.method || 'GET').toUpperCase();
+    let parsedBody: unknown = undefined;
+    if (init.body instanceof FormData) {
+      parsedBody = init.body;
+    } else if (typeof init.body === 'string' && init.body) {
+      try {
+        parsedBody = JSON.parse(init.body);
+      } catch {
+        parsedBody = {};
+      }
+    }
+    try {
+      return await handleLocalRequest<T>(path, method, parsedBody);
+    } catch (err) {
+      if (err instanceof ApiError && err.status === 401 && path !== '/auth/login') {
+        setToken(null);
+        window.dispatchEvent(new Event('optivision:unauthorized'));
+      }
+      throw err;
+    }
+  }
+
+  const base = getRemoteApiUrl().replace(/\/$/, '');
   const token = getToken();
   const storeId = getActiveStoreId();
   const headers = new Headers(init.headers);
@@ -36,7 +85,7 @@ async function request<T>(path: string, init: RequestInit = {}): Promise<T> {
     headers.set('Content-Type', 'application/json');
   }
 
-  const resp = await fetch(`${API_BASE}${path}`, { ...init, headers });
+  const resp = await fetch(`${base}${path}`, { ...init, headers });
   if (resp.status === 401 && path !== '/auth/login') {
     setToken(null);
     window.dispatchEvent(new Event('optivision:unauthorized'));
@@ -67,12 +116,26 @@ export const api = {
     request<T>(path, { method: 'PATCH', body: JSON.stringify(body ?? {}) }),
   del: <T>(path: string) => request<T>(path, { method: 'DELETE' }),
   async downloadBlob(path: string, filename: string) {
+    if (getApiMode() === 'browser') {
+      const { blob, filename: localName } = generateLocalDownloadBlob(path);
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = filename || localName;
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      URL.revokeObjectURL(url);
+      return;
+    }
+
+    const base = getRemoteApiUrl().replace(/\/$/, '');
     const token = getToken();
     const storeId = getActiveStoreId();
     const headers: Record<string, string> = {};
     if (token) headers['Authorization'] = `Bearer ${token}`;
     if (storeId) headers['X-Store-Id'] = storeId;
-    const resp = await fetch(`${API_BASE}${path}`, { headers });
+    const resp = await fetch(`${base}${path}`, { headers });
     if (!resp.ok) throw new ApiError(`Download failed (${resp.status})`, resp.status);
     const blob = await resp.blob();
     const url = URL.createObjectURL(blob);
@@ -84,5 +147,7 @@ export const api = {
     a.remove();
     URL.revokeObjectURL(url);
   },
-  baseUrl: API_BASE,
+  get baseUrl() {
+    return getRemoteApiUrl().replace(/\/$/, '');
+  },
 };

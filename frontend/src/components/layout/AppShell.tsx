@@ -25,6 +25,7 @@ import {
   X,
 } from 'lucide-react';
 import { useAuth } from '../../lib/auth';
+import { getApiMode } from '../../lib/api';
 import { formatDateTimeIST } from '../../lib/format';
 import { Badge, statusTone } from '../ui';
 
@@ -156,6 +157,9 @@ export function AppShell() {
           </div>
 
           <div className="flex items-center gap-3">
+            <Badge tone={getApiMode() === 'browser' ? 'info' : 'success'}>
+              {getApiMode() === 'browser' ? 'Browser Store' : 'FastAPI Live'}
+            </Badge>
             {stores.length > 0 && (
               <select
                 aria-label="Store Selector"

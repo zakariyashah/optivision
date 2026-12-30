@@ -5,8 +5,9 @@ import { formatDateIST, formatINR } from '../lib/format';
 import { DataTable } from '../components/ui';
 import { LoginPage } from '../pages/LoginPage';
 import { AuthProvider } from '../lib/auth';
+import { generateLocalDownloadBlob, handleLocalRequest } from '../lib/localEngine';
 
-describe('OPTIVISION Frontend Core & UI Components', () => {
+describe('OPTIVISION Frontend Core & Browser Store Engine', () => {
   it('formats INR currency and DD/MM/YYYY IST dates correctly', () => {
     expect(formatINR('12500.5')).toContain('12,500.50');
     expect(formatINR('12500.5')).toContain('₹');
@@ -36,5 +37,30 @@ describe('OPTIVISION Frontend Core & UI Components', () => {
     fireEvent.click(screen.getByRole('button', { name: /Sign in to OPTIVISION/i }));
     expect(await screen.findByText(/Enter a valid email address/i)).toBeInTheDocument();
     expect(await screen.findByText(/Password must be at least 6 characters/i)).toBeInTheDocument();
+  });
+
+  it('executes full login, customer, billing, dashboard & PDF in browser-local engine', async () => {
+    localStorage.clear();
+    const loginRes = await handleLocalRequest<{ access_token: string }>('/auth/login', 'POST', {
+      email: 'owner@optivision.in',
+      password: 'OwnerPass!123',
+    });
+    localStorage.setItem('optivision_token', loginRes.access_token);
+
+    const cust = await handleLocalRequest<{ id: string }>('/customers', 'POST', {
+      full_name: 'Karan Browser Test',
+      mobile: '9855556666',
+    });
+    const inv = await handleLocalRequest<{ id: string; grand_total: string }>('/invoices', 'POST', {
+      customer_id: cust.id,
+      supply_type: 'INTRA_STATE',
+      items: [{ description: 'Custom Frame', quantity: 1, unit_price: '1000.00', tax_rate: '12.00' }],
+      payments: [{ payment_method: 'UPI', amount: '1120.00' }],
+    });
+    expect(inv.grand_total).toBe('1120.00');
+
+    const pdf = generateLocalDownloadBlob(`/invoices/${inv.id}/pdf`);
+    expect(pdf.blob.type).toBe('application/pdf');
+    expect(pdf.blob.size).toBeGreaterThan(200);
   });
 });
