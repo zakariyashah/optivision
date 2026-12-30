@@ -1,10 +1,10 @@
 import { createClient, type SupabaseClient } from '@supabase/supabase-js';
 
-const STORAGE_KEY = 'optivision_supabase_cfg_v1';
+const STORAGE_KEY = 'optivision_supabase_cfg_v2';
 
 // Public client configuration (publishable key only — never store secret/service_role keys in frontend)
-export const DEFAULT_SUPABASE_URL = 'https://zeufrvaflbvfkzhjgpev.supabase.co';
-export const DEFAULT_SUPABASE_PUBLISHABLE_KEY = 'sb_publishable_Fee3NS2lFYshmDAN_qnXkg_YaiIL7tb';
+export const DEFAULT_SUPABASE_URL = 'https://cxvemgnlvfremcpwoths.supabase.co';
+export const DEFAULT_SUPABASE_PUBLISHABLE_KEY = 'sb_publishable_IYl6rz2Vo-6f1C3YYuHryA_H-9bHBuU';
 export const DEFAULT_SERVER_URL = 'http://localhost:4000';
 
 interface StoredConfig {

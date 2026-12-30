@@ -1,6 +1,7 @@
 -- OPTIVISION Optical Store ERP + CRM Schema for Supabase PostgreSQL
--- Modules: Auth/Roles (Gmail OAuth allowlist), Customers & CRM, Prescriptions,
--- POS/Invoices/Payments/Credit Notes, Loyalty/Coupons, WhatsApp/Email Group Push, Settings.
+-- Modules: Auth/Roles (Gmail OAuth allowlist), Products & Image Storage,
+-- Customers & CRM (CSV sync), Prescriptions, POS/Invoices/Payments/Credit Notes,
+-- Loyalty/Coupons, WhatsApp/Email Group Push, Settings.
 
 CREATE EXTENSION IF NOT EXISTS "pgcrypto";
 
@@ -23,7 +24,6 @@ CREATE TABLE IF NOT EXISTS public.optivision_users (
 CREATE INDEX IF NOT EXISTS idx_optivision_users_email_lower
   ON public.optivision_users (lower(email));
 
--- Seed initial Admin Gmail (Admin can add Owner & Cashier Gmail accounts in Settings & Roles)
 INSERT INTO public.optivision_users (email, full_name, role, is_active)
 VALUES
   ('therockkey4@gmail.com', 'Zakariya Shah (Admin)', 'ADMIN', TRUE)
@@ -85,7 +85,36 @@ INSERT INTO public.store_settings (store_name)
 SELECT 'OPTIVISION Opticals'
 WHERE NOT EXISTS (SELECT 1 FROM public.store_settings);
 
--- 3. Customers & CRM
+-- 3. Optical Products & Catalog (with Images & CSV Bulk Upsert)
+CREATE TABLE IF NOT EXISTS public.products (
+  id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+  sku TEXT NOT NULL UNIQUE,
+  barcode TEXT NOT NULL DEFAULT '',
+  product_name TEXT NOT NULL,
+  brand TEXT NOT NULL DEFAULT '',
+  category TEXT NOT NULL DEFAULT 'Eyeglass Frames',
+  model TEXT NOT NULL DEFAULT '',
+  colour TEXT NOT NULL DEFAULT '',
+  size TEXT NOT NULL DEFAULT '',
+  material TEXT NOT NULL DEFAULT '',
+  purchase_price NUMERIC(12, 2) NOT NULL DEFAULT 0.00,
+  selling_price NUMERIC(12, 2) NOT NULL DEFAULT 0.00,
+  gst_rate NUMERIC(5, 2) NOT NULL DEFAULT 12.00,
+  hsn_sac TEXT NOT NULL DEFAULT '9003',
+  current_stock INTEGER NOT NULL DEFAULT 0,
+  minimum_stock INTEGER NOT NULL DEFAULT 5,
+  image_url TEXT NOT NULL DEFAULT '',
+  description TEXT NOT NULL DEFAULT '',
+  is_active BOOLEAN NOT NULL DEFAULT TRUE,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+  updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+
+CREATE INDEX IF NOT EXISTS idx_products_sku ON public.products (sku);
+CREATE INDEX IF NOT EXISTS idx_products_barcode ON public.products (barcode);
+CREATE INDEX IF NOT EXISTS idx_products_category ON public.products (category);
+
+-- 4. Customers & CRM
 CREATE TABLE IF NOT EXISTS public.customers (
   id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
   customer_code TEXT NOT NULL UNIQUE,
@@ -127,7 +156,7 @@ CREATE TABLE IF NOT EXISTS public.customer_followups (
   created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );
 
--- 4. Eye Prescriptions & Immutable Version History
+-- 5. Eye Prescriptions & Immutable Version History
 CREATE TABLE IF NOT EXISTS public.prescriptions (
   id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
   prescription_code TEXT NOT NULL UNIQUE,
@@ -172,7 +201,7 @@ CREATE TABLE IF NOT EXISTS public.prescription_versions (
   UNIQUE (prescription_id, version_number)
 );
 
--- 5. POS Invoices, Payments & Credit Notes
+-- 6. POS Invoices, Payments & Credit Notes
 CREATE TABLE IF NOT EXISTS public.invoices (
   id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
   invoice_number TEXT NOT NULL UNIQUE,
@@ -226,7 +255,7 @@ CREATE TABLE IF NOT EXISTS public.credit_notes (
   issued_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );
 
--- 6. Loyalty & Coupons
+-- 7. Loyalty & Coupons
 CREATE TABLE IF NOT EXISTS public.coupons (
   id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
   code TEXT NOT NULL UNIQUE,
@@ -238,7 +267,7 @@ CREATE TABLE IF NOT EXISTS public.coupons (
   created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );
 
--- 7. Group WhatsApp & Email Push Campaigns & Logs
+-- 8. Group WhatsApp & Email Push Campaigns & Logs
 CREATE TABLE IF NOT EXISTS public.campaigns (
   id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
   name TEXT NOT NULL,
@@ -259,7 +288,7 @@ CREATE TABLE IF NOT EXISTS public.communication_logs (
   customer_id UUID REFERENCES public.customers(id) ON DELETE SET NULL,
   customer_name TEXT NOT NULL,
   recipient TEXT NOT NULL,
-  target_group TEXT NOT NULL DEFAULT 'General',
+  target_group TEXT NOT NULL DEFAULT 'ALL',
   channel TEXT NOT NULL CHECK (channel IN ('WHATSAPP', 'EMAIL')),
   subject TEXT NOT NULL DEFAULT '',
   message_body TEXT NOT NULL,
@@ -269,12 +298,13 @@ CREATE TABLE IF NOT EXISTS public.communication_logs (
   sent_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );
 
--- Grants for Data API access by authenticated Google users (RLS enforces role predicates)
+-- 9. Grants for Data API access by authenticated Google users
 GRANT SELECT, INSERT, UPDATE, DELETE ON ALL TABLES IN SCHEMA public TO authenticated;
 
 -- Enable Row Level Security on every exposed table
 ALTER TABLE public.optivision_users ENABLE ROW LEVEL SECURITY;
 ALTER TABLE public.store_settings ENABLE ROW LEVEL SECURITY;
+ALTER TABLE public.products ENABLE ROW LEVEL SECURITY;
 ALTER TABLE public.customers ENABLE ROW LEVEL SECURITY;
 ALTER TABLE public.customer_family_members ENABLE ROW LEVEL SECURITY;
 ALTER TABLE public.customer_followups ENABLE ROW LEVEL SECURITY;
@@ -287,7 +317,7 @@ ALTER TABLE public.coupons ENABLE ROW LEVEL SECURITY;
 ALTER TABLE public.campaigns ENABLE ROW LEVEL SECURITY;
 ALTER TABLE public.communication_logs ENABLE ROW LEVEL SECURITY;
 
--- Policies for optivision_users: user sees own allowlist row; ADMIN manages all allowlist rows
+-- Policies for optivision_users
 DROP POLICY IF EXISTS "users_select_own_or_admin" ON public.optivision_users;
 CREATE POLICY "users_select_own_or_admin"
   ON public.optivision_users FOR SELECT TO authenticated
@@ -315,7 +345,7 @@ CREATE POLICY "users_admin_delete"
   ON public.optivision_users FOR DELETE TO authenticated
   USING (private.current_optivision_role() = 'ADMIN');
 
--- Policies for store_settings: active staff can view; ADMIN/OWNER can update
+-- Policies for store_settings
 DROP POLICY IF EXISTS "settings_select_staff" ON public.store_settings;
 CREATE POLICY "settings_select_staff"
   ON public.store_settings FOR SELECT TO authenticated
@@ -326,6 +356,28 @@ CREATE POLICY "settings_update_admin_owner"
   ON public.store_settings FOR UPDATE TO authenticated
   USING (private.current_optivision_role() IN ('ADMIN', 'OWNER'))
   WITH CHECK (private.current_optivision_role() IN ('ADMIN', 'OWNER'));
+
+-- Policies for products (Cashier can read + update stock on POS sale; Admin & Owner manage catalog & CSV imports)
+DROP POLICY IF EXISTS "products_staff_select" ON public.products;
+CREATE POLICY "products_staff_select"
+  ON public.products FOR SELECT TO authenticated
+  USING (private.current_optivision_role() IN ('ADMIN', 'OWNER', 'CASHIER'));
+
+DROP POLICY IF EXISTS "products_admin_owner_insert" ON public.products;
+CREATE POLICY "products_admin_owner_insert"
+  ON public.products FOR INSERT TO authenticated
+  WITH CHECK (private.current_optivision_role() IN ('ADMIN', 'OWNER'));
+
+DROP POLICY IF EXISTS "products_staff_update" ON public.products;
+CREATE POLICY "products_staff_update"
+  ON public.products FOR UPDATE TO authenticated
+  USING (private.current_optivision_role() IN ('ADMIN', 'OWNER', 'CASHIER'))
+  WITH CHECK (private.current_optivision_role() IN ('ADMIN', 'OWNER', 'CASHIER'));
+
+DROP POLICY IF EXISTS "products_admin_owner_delete" ON public.products;
+CREATE POLICY "products_admin_owner_delete"
+  ON public.products FOR DELETE TO authenticated
+  USING (private.current_optivision_role() IN ('ADMIN', 'OWNER'));
 
 -- Shared role-scoped policies for operational tables
 DO $$
@@ -372,3 +424,41 @@ BEGIN
   END LOOP;
 END;
 $$;
+
+-- 10. Public Storage Bucket & Upsert-Ready RLS for Product Images
+INSERT INTO storage.buckets (id, name, public)
+VALUES ('product-images', 'product-images', TRUE)
+ON CONFLICT (id) DO UPDATE SET public = TRUE;
+
+DROP POLICY IF EXISTS "product_images_public_select" ON storage.objects;
+CREATE POLICY "product_images_public_select"
+  ON storage.objects FOR SELECT
+  USING (bucket_id = 'product-images');
+
+DROP POLICY IF EXISTS "product_images_admin_owner_insert" ON storage.objects;
+CREATE POLICY "product_images_admin_owner_insert"
+  ON storage.objects FOR INSERT TO authenticated
+  WITH CHECK (
+    bucket_id = 'product-images'
+    AND private.current_optivision_role() IN ('ADMIN', 'OWNER')
+  );
+
+DROP POLICY IF EXISTS "product_images_admin_owner_update" ON storage.objects;
+CREATE POLICY "product_images_admin_owner_update"
+  ON storage.objects FOR UPDATE TO authenticated
+  USING (
+    bucket_id = 'product-images'
+    AND private.current_optivision_role() IN ('ADMIN', 'OWNER')
+  )
+  WITH CHECK (
+    bucket_id = 'product-images'
+    AND private.current_optivision_role() IN ('ADMIN', 'OWNER')
+  );
+
+DROP POLICY IF EXISTS "product_images_admin_owner_delete" ON storage.objects;
+CREATE POLICY "product_images_admin_owner_delete"
+  ON storage.objects FOR DELETE TO authenticated
+  USING (
+    bucket_id = 'product-images'
+    AND private.current_optivision_role() IN ('ADMIN', 'OWNER')
+  );

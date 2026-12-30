@@ -15,6 +15,7 @@ import type {
   Payment,
   Prescription,
   PrescriptionVersion,
+  Product,
   StoreSettings,
   UserRole,
 } from '../types';
@@ -28,22 +29,32 @@ export const CUSTOMER_GROUPS = [
   'Sunglass Buyers',
 ] as const;
 
+export const PRODUCT_CATEGORIES = [
+  'Eyeglass Frames',
+  'Prescription Lenses',
+  'Sunglasses',
+  'Contact Lenses',
+  'Reading Glasses',
+  'Accessories',
+  'Cleaning Solutions',
+  'Other',
+] as const;
+
 export const OPTICAL_PRESETS = [
   { description: 'Full-Rim Optical Frame + Single Vision ARC Lens', hsn_sac: '9003', unit_price: '2450', gst_rate: '12' },
   { description: 'Progressive Varifocal Lens Pair + Rimless Frame', hsn_sac: '9001', unit_price: '5900', gst_rate: '12' },
   { description: 'Blue-Cut Zero Power Computer Glasses', hsn_sac: '9003', unit_price: '1650', gst_rate: '12' },
   { description: 'Polarized UV400 Sunglasses', hsn_sac: '9004', unit_price: '3200', gst_rate: '18' },
   { description: 'Monthly Hydrogel Contact Lenses (Box of 6)', hsn_sac: '9001', unit_price: '1250', gst_rate: '12' },
-  { description: 'Bifocal Kryptok Reading Spectacles', hsn_sac: '9003', unit_price: '1950', gst_rate: '12' },
   { description: 'Lens Cleaning Spray + Microfiber Kit', hsn_sac: '3307', unit_price: '250', gst_rate: '18' },
-  { description: 'Frame Alignment, Nosepad & Ultrasonic Service', hsn_sac: '9987', unit_price: '200', gst_rate: '18' },
 ] as const;
 
-const STORE_KEY = 'optivision_data_v3';
+const STORE_KEY = 'optivision_data_v4';
 
 interface LocalDbState {
   users: AuthorizedUser[];
   settings: StoreSettings;
+  products: Product[];
   customers: Customer[];
   familyMembers: CustomerFamilyMember[];
   followups: CustomerFollowup[];
@@ -66,6 +77,62 @@ function uid(prefix = 'id'): string {
 
 export function round2(n: number): string {
   return (Math.round((n + Number.EPSILON) * 100) / 100).toFixed(2);
+}
+
+export function parseCsvText(text: string): { headers: string[]; rows: Record<string, string>[] } {
+  const clean = text.replace(/^\uFEFF/, '');
+  const matrix: string[][] = [];
+  let row: string[] = [];
+  let cell = '';
+  let inQuotes = false;
+
+  for (let i = 0; i < clean.length; i++) {
+    const ch = clean[i];
+    if (inQuotes) {
+      if (ch === '"' && clean[i + 1] === '"') {
+        cell += '"';
+        i++;
+      } else if (ch === '"') {
+        inQuotes = false;
+      } else {
+        cell += ch;
+      }
+    } else if (ch === '"') {
+      inQuotes = true;
+    } else if (ch === ',') {
+      row.push(cell.trim());
+      cell = '';
+    } else if (ch === '\r' || ch === '\n') {
+      if (ch === '\r' && clean[i + 1] === '\n') i++;
+      row.push(cell.trim());
+      if (row.some((c) => c.length > 0)) matrix.push(row);
+      row = [];
+      cell = '';
+    } else {
+      cell += ch;
+    }
+  }
+  if (cell.length > 0 || row.length > 0) {
+    row.push(cell.trim());
+    if (row.some((c) => c.length > 0)) matrix.push(row);
+  }
+  if (matrix.length === 0) return { headers: [], rows: [] };
+
+  const headers = matrix[0].map((h) => h.toLowerCase().replace(/[^a-z0-9]+/g, '_').replace(/^_|_$/g, ''));
+  const rows = matrix.slice(1).map((cols) => {
+    const obj: Record<string, string> = {};
+    headers.forEach((h, idx) => {
+      if (h) obj[h] = (cols[idx] ?? '').trim();
+    });
+    return obj;
+  });
+  return { headers, rows };
+}
+
+export function buildCsvText(headers: string[], rows: (string | number | boolean)[][]): string {
+  return [headers, ...rows]
+    .map((r) => r.map((x) => `"${String(x ?? '').replace(/"/g, '""')}"`).join(','))
+    .join('\n');
 }
 
 export function calcLineTotals(
@@ -102,27 +169,9 @@ function todayIso(): string {
 function buildInitialState(emptyBusiness = false): LocalDbState {
   const today = todayIso();
   const baseUsers: AuthorizedUser[] = [
-    {
-      id: 'usr-admin-1',
-      email: 'therockkey4@gmail.com',
-      full_name: 'Zakariya Shah',
-      role: 'ADMIN',
-      is_active: true,
-    },
-    {
-      id: 'usr-owner-1',
-      email: 'owner.optivision@gmail.com',
-      full_name: 'Store Owner',
-      role: 'OWNER',
-      is_active: true,
-    },
-    {
-      id: 'usr-cashier-1',
-      email: 'cashier.optivision@gmail.com',
-      full_name: 'Store Cashier',
-      role: 'CASHIER',
-      is_active: true,
-    },
+    { id: 'usr-admin-1', email: 'therockkey4@gmail.com', full_name: 'Zakariya Shah', role: 'ADMIN', is_active: true },
+    { id: 'usr-owner-1', email: 'owner.optivision@gmail.com', full_name: 'Store Owner', role: 'OWNER', is_active: true },
+    { id: 'usr-cashier-1', email: 'cashier.optivision@gmail.com', full_name: 'Store Cashier', role: 'CASHIER', is_active: true },
   ];
 
   const baseSettings: StoreSettings = {
@@ -147,6 +196,7 @@ function buildInitialState(emptyBusiness = false): LocalDbState {
     return {
       users: baseUsers,
       settings: { ...baseSettings, next_invoice_number: 1001 },
+      products: [],
       customers: [],
       familyMembers: [],
       followups: [],
@@ -160,6 +210,93 @@ function buildInitialState(emptyBusiness = false): LocalDbState {
       counters: { customer: 101, rx: 101, invoice: 1001, receipt: 101, cn: 101 },
     };
   }
+
+  const products: Product[] = [
+    {
+      id: 'prd-1',
+      sku: 'OPT-FRM-101',
+      barcode: '890100101',
+      product_name: 'Titan Classic Half-Rim Frame',
+      brand: 'Titan Eye+',
+      category: 'Eyeglass Frames',
+      model: 'TE-402',
+      colour: 'Matte Gunmetal',
+      size: '52-18-140',
+      material: 'Beta Titanium',
+      purchase_price: '1250.00',
+      selling_price: '2450.00',
+      gst_rate: '12.00',
+      hsn_sac: '9003',
+      current_stock: 18,
+      minimum_stock: 5,
+      image_url: '',
+      description: 'Lightweight titanium semi-rimless optical frame.',
+      is_active: true,
+    },
+    {
+      id: 'prd-2',
+      sku: 'OPT-LNS-201',
+      barcode: '890100201',
+      product_name: 'Essilor Blue-UV Single Vision Lens Pair',
+      brand: 'Essilor',
+      category: 'Prescription Lenses',
+      model: 'Crizal Prevencia',
+      colour: 'Clear Blue-Cut',
+      size: '70mm',
+      material: '1.60 Hi-Index',
+      purchase_price: '900.00',
+      selling_price: '1950.00',
+      gst_rate: '12.00',
+      hsn_sac: '9001',
+      current_stock: 25,
+      minimum_stock: 6,
+      image_url: '',
+      description: 'Anti-reflective & blue-light filtering prescription lens pair.',
+      is_active: true,
+    },
+    {
+      id: 'prd-3',
+      sku: 'OPT-SUN-301',
+      barcode: '890100301',
+      product_name: 'Ray-Ban Polarized Wayfarer',
+      brand: 'Ray-Ban',
+      category: 'Sunglasses',
+      model: 'RB2140P',
+      colour: 'Classic Black / G15',
+      size: '50-22-150',
+      material: 'Acetate',
+      purchase_price: '4100.00',
+      selling_price: '6800.00',
+      gst_rate: '18.00',
+      hsn_sac: '9004',
+      current_stock: 4,
+      minimum_stock: 5,
+      image_url: '',
+      description: 'UV400 polarized classic acetate sunglasses.',
+      is_active: true,
+    },
+    {
+      id: 'prd-4',
+      sku: 'OPT-ACC-401',
+      barcode: '890100401',
+      product_name: 'Anti-Fog Lens Cleaner Spray + Microfiber Kit',
+      brand: 'OPTIVISION Care',
+      category: 'Cleaning Solutions',
+      model: 'OV-SPRAY-60',
+      colour: 'Blue',
+      size: '60ml',
+      material: 'Alcohol-Free Solution',
+      purchase_price: '95.00',
+      selling_price: '250.00',
+      gst_rate: '18.00',
+      hsn_sac: '3307',
+      current_stock: 42,
+      minimum_stock: 10,
+      image_url: '',
+      description: 'Safe for coated & anti-glare optical lenses.',
+      is_active: true,
+    },
+  ];
 
   const customers: Customer[] = [
     {
@@ -381,29 +518,14 @@ function buildInitialState(emptyBusiness = false): LocalDbState {
   ];
 
   const coupons: Coupon[] = [
-    {
-      id: 'cpn-1',
-      code: 'OPTI10',
-      discount_type: 'PERCENT',
-      discount_value: '10.00',
-      min_order_amount: '1500.00',
-      usage_count: 1,
-      is_active: true,
-    },
-    {
-      id: 'cpn-2',
-      code: 'CHECKUP250',
-      discount_type: 'FLAT',
-      discount_value: '250.00',
-      min_order_amount: '1000.00',
-      usage_count: 0,
-      is_active: true,
-    },
+    { id: 'cpn-1', code: 'OPTI10', discount_type: 'PERCENT', discount_value: '10.00', min_order_amount: '1500.00', usage_count: 1, is_active: true },
+    { id: 'cpn-2', code: 'CHECKUP250', discount_type: 'FLAT', discount_value: '250.00', min_order_amount: '1000.00', usage_count: 0, is_active: true },
   ];
 
   return {
     users: baseUsers,
     settings: baseSettings,
+    products,
     customers,
     familyMembers: [{ id: 'fam-1', customer_id: 'cust-1', full_name: 'Kavita Mehta', relationship_type: 'Spouse', created_at: new Date().toISOString() }],
     followups: [{ id: 'fu-1', customer_id: 'cust-2', followup_type: 'Annual Eye Checkup', due_date: today, notes: 'Remind for dilated refraction follow-up.', status: 'OPEN', created_at: new Date().toISOString() }],
@@ -429,6 +551,9 @@ function loadLocal(): LocalDbState {
     const parsed = JSON.parse(raw) as LocalDbState;
     if (!parsed.users || !Array.isArray(parsed.users) || parsed.users.length === 0) {
       parsed.users = buildInitialState(true).users;
+    }
+    if (!Array.isArray(parsed.products)) {
+      parsed.products = buildInitialState(false).products;
     }
     return parsed;
   } catch {
@@ -462,15 +587,48 @@ function triggerDownload(bytes: Uint8Array, filename: string, mime = 'applicatio
   setTimeout(() => URL.revokeObjectURL(url), 1000);
 }
 
+async function compressImageToDataUrl(file: File): Promise<string> {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onerror = () => reject(new Error('Could not read image file.'));
+    reader.onload = () => {
+      const result = String(reader.result || '');
+      if (typeof document === 'undefined' || !result.startsWith('data:image/')) {
+        resolve(result);
+        return;
+      }
+      const img = new Image();
+      img.onload = () => {
+        const maxDim = 480;
+        const scale = Math.min(1, maxDim / Math.max(img.width || 1, img.height || 1));
+        const canvas = document.createElement('canvas');
+        canvas.width = Math.max(1, Math.round(img.width * scale));
+        canvas.height = Math.max(1, Math.round(img.height * scale));
+        const ctx = canvas.getContext('2d');
+        if (!ctx) {
+          resolve(result);
+          return;
+        }
+        ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
+        resolve(canvas.toDataURL('image/jpeg', 0.82));
+      };
+      img.onerror = () => resolve(result);
+      img.src = result;
+    };
+    reader.readAsDataURL(file);
+  });
+}
+
 export const storeApi = {
+  async isSupabaseSynced(): Promise<boolean> {
+    return Boolean(await activeSupabase());
+  },
+
   // ---------------- AUTH ALLOWLIST & USERS ----------------
   async listAuthorizedUsers(): Promise<AuthorizedUser[]> {
     const sb = await activeSupabase();
     if (sb) {
-      const { data, error } = await sb
-        .from('optivision_users')
-        .select('*')
-        .order('role', { ascending: true });
+      const { data, error } = await sb.from('optivision_users').select('*').order('role', { ascending: true });
       if (!error && data) return data as AuthorizedUser[];
     }
     return loadLocal().users;
@@ -480,11 +638,7 @@ export const storeApi = {
     const target = email.trim().toLowerCase();
     const sb = await activeSupabase();
     if (sb) {
-      const { data, error } = await sb
-        .from('optivision_users')
-        .select('*')
-        .ilike('email', target)
-        .maybeSingle();
+      const { data, error } = await sb.from('optivision_users').select('*').ilike('email', target).maybeSingle();
       if (!error && data) return data as AuthorizedUser;
     }
     return loadLocal().users.find((u) => u.email.toLowerCase() === target) || null;
@@ -497,28 +651,16 @@ export const storeApi = {
     is_active?: boolean;
   }): Promise<AuthorizedUser> {
     const normalizedEmail = payload.email.trim().toLowerCase();
-    const row = {
-      email: normalizedEmail,
-      full_name: payload.full_name.trim(),
-      role: payload.role,
-      is_active: payload.is_active ?? true,
-    };
+    const row = { email: normalizedEmail, full_name: payload.full_name.trim(), role: payload.role, is_active: payload.is_active ?? true };
     const sb = await activeSupabase();
     if (sb) {
-      const { data, error } = await sb
-        .from('optivision_users')
-        .upsert(row, { onConflict: 'email' })
-        .select()
-        .single();
+      const { data, error } = await sb.from('optivision_users').upsert(row, { onConflict: 'email' }).select().single();
       if (error) throw new Error(error.message);
       return data as AuthorizedUser;
     }
     const db = loadLocal();
     const idx = db.users.findIndex((u) => u.email.toLowerCase() === normalizedEmail);
-    const entry: AuthorizedUser = {
-      id: idx >= 0 ? db.users[idx].id : uid('usr'),
-      ...row,
-    };
+    const entry: AuthorizedUser = { id: idx >= 0 ? db.users[idx].id : uid('usr'), ...row };
     if (idx >= 0) db.users[idx] = entry;
     else db.users.push(entry);
     saveLocal(db);
@@ -574,7 +716,205 @@ export const storeApi = {
     saveLocal(clean);
   },
 
-  // ---------------- CUSTOMERS & CRM ----------------
+  // ---------------- PRODUCTS, IMAGES & CSV AUTO-SYNC ----------------
+  async listProducts(q = '', category = 'ALL', stockFilter = 'ALL'): Promise<Product[]> {
+    const applyFilters = (rows: Product[]) => {
+      let filtered = rows;
+      if (category && category !== 'ALL') filtered = filtered.filter((p) => p.category === category);
+      if (stockFilter === 'LOW') filtered = filtered.filter((p) => p.current_stock > 0 && p.current_stock <= p.minimum_stock);
+      if (stockFilter === 'OUT') filtered = filtered.filter((p) => p.current_stock <= 0);
+      if (stockFilter === 'IN_STOCK') filtered = filtered.filter((p) => p.current_stock > 0);
+      const term = q.trim().toLowerCase();
+      if (term) {
+        filtered = filtered.filter(
+          (p) =>
+            p.product_name.toLowerCase().includes(term) ||
+            p.sku.toLowerCase().includes(term) ||
+            (p.barcode || '').toLowerCase().includes(term) ||
+            (p.brand || '').toLowerCase().includes(term)
+        );
+      }
+      return filtered;
+    };
+
+    const sb = await activeSupabase();
+    if (sb) {
+      const { data, error } = await sb.from('products').select('*').order('created_at', { ascending: false });
+      if (error) throw new Error(error.message);
+      return applyFilters((data || []) as Product[]);
+    }
+    return applyFilters([...loadLocal().products]);
+  },
+
+  async uploadProductImage(file: File): Promise<{ url: string; storageMode: 'supabase-storage' | 'inline-compressed' }> {
+    const sb = await activeSupabase();
+    if (sb) {
+      const safeName = file.name.replace(/[^a-zA-Z0-9._-]/g, '_');
+      const path = `catalog/${Date.now()}-${safeName}`;
+      const { error } = await sb.storage.from('product-images').upload(path, file, { upsert: true });
+      if (!error) {
+        const { data } = sb.storage.from('product-images').getPublicUrl(path);
+        if (data?.publicUrl) {
+          return { url: data.publicUrl, storageMode: 'supabase-storage' };
+        }
+      }
+    }
+    const url = await compressImageToDataUrl(file);
+    return { url, storageMode: 'inline-compressed' };
+  },
+
+  async createProduct(payload: Omit<Product, 'id' | 'created_at' | 'updated_at'>): Promise<Product> {
+    const sku = payload.sku.trim().toUpperCase();
+    if (!sku || !payload.product_name.trim()) throw new Error('SKU and Product Name are required.');
+    const cleanRow = {
+      ...payload,
+      sku,
+      product_name: payload.product_name.trim(),
+      purchase_price: round2(parseFloat(String(payload.purchase_price || '0')) || 0),
+      selling_price: round2(parseFloat(String(payload.selling_price || '0')) || 0),
+      gst_rate: round2(parseFloat(String(payload.gst_rate || '12')) || 0),
+      current_stock: Math.max(0, Number(payload.current_stock) || 0),
+      minimum_stock: Math.max(0, Number(payload.minimum_stock) || 0),
+    };
+
+    const sb = await activeSupabase();
+    if (sb) {
+      const { data, error } = await sb.from('products').insert(cleanRow).select().single();
+      if (error) throw new Error(error.message);
+      return data as Product;
+    }
+
+    const db = loadLocal();
+    if (db.products.some((p) => p.sku.toUpperCase() === sku)) {
+      throw new Error(`Product with SKU ${sku} already exists.`);
+    }
+    const created: Product = { id: uid('prd'), ...cleanRow, created_at: new Date().toISOString() };
+    db.products.unshift(created);
+    saveLocal(db);
+    return created;
+  },
+
+  async updateProduct(id: string, patch: Partial<Product>): Promise<Product> {
+    const cleanPatch = {
+      ...patch,
+      ...(patch.sku ? { sku: patch.sku.trim().toUpperCase() } : {}),
+      ...(patch.purchase_price !== undefined ? { purchase_price: round2(parseFloat(String(patch.purchase_price)) || 0) } : {}),
+      ...(patch.selling_price !== undefined ? { selling_price: round2(parseFloat(String(patch.selling_price)) || 0) } : {}),
+      ...(patch.gst_rate !== undefined ? { gst_rate: round2(parseFloat(String(patch.gst_rate)) || 0) } : {}),
+    };
+    const sb = await activeSupabase();
+    if (sb) {
+      const { data, error } = await sb
+        .from('products')
+        .update({ ...cleanPatch, updated_at: new Date().toISOString() })
+        .eq('id', id)
+        .select()
+        .single();
+      if (error) throw new Error(error.message);
+      return data as Product;
+    }
+    const db = loadLocal();
+    const idx = db.products.findIndex((p) => p.id === id);
+    if (idx < 0) throw new Error('Product not found');
+    db.products[idx] = { ...db.products[idx], ...cleanPatch, updated_at: new Date().toISOString() };
+    saveLocal(db);
+    return db.products[idx];
+  },
+
+  async adjustProductStock(id: string, delta: number): Promise<Product> {
+    const sb = await activeSupabase();
+    if (sb) {
+      const { data: curr, error: gErr } = await sb.from('products').select('current_stock').eq('id', id).single();
+      if (gErr || !curr) throw new Error('Product not found');
+      const next = Math.max(0, Number(curr.current_stock || 0) + delta);
+      return storeApi.updateProduct(id, { current_stock: next });
+    }
+    const db = loadLocal();
+    const p = db.products.find((x) => x.id === id);
+    if (!p) throw new Error('Product not found');
+    p.current_stock = Math.max(0, p.current_stock + delta);
+    saveLocal(db);
+    return p;
+  },
+
+  async deleteProduct(id: string): Promise<void> {
+    const sb = await activeSupabase();
+    if (sb) {
+      const { error } = await sb.from('products').delete().eq('id', id);
+      if (error) throw new Error(error.message);
+      return;
+    }
+    const db = loadLocal();
+    db.products = db.products.filter((p) => p.id !== id);
+    saveLocal(db);
+  },
+
+  async importProductsCsv(csvText: string): Promise<{
+    imported: number;
+    skipped: number;
+    syncedToSupabase: boolean;
+    errors: string[];
+  }> {
+    const { rows } = parseCsvText(csvText);
+    if (rows.length === 0) throw new Error('CSV file contains no data rows.');
+
+    const normalized: Omit<Product, 'id' | 'created_at' | 'updated_at'>[] = [];
+    const errors: string[] = [];
+
+    rows.forEach((r, idx) => {
+      const sku = (r.sku || r.product_sku || `SKU-${1000 + idx}`).trim().toUpperCase();
+      const name = (r.product_name || r.name || r.title || '').trim();
+      if (!name) {
+        errors.push(`Row ${idx + 2}: missing product_name`);
+        return;
+      }
+      normalized.push({
+        sku,
+        barcode: r.barcode || '',
+        product_name: name,
+        brand: r.brand || '',
+        category: r.category || 'Eyeglass Frames',
+        model: r.model || '',
+        colour: r.colour || r.color || '',
+        size: r.size || '',
+        material: r.material || '',
+        purchase_price: round2(parseFloat(r.purchase_price || r.cost_price || '0') || 0),
+        selling_price: round2(parseFloat(r.selling_price || r.price || '0') || 0),
+        gst_rate: round2(parseFloat(r.gst_rate || r.gst || '12') || 12),
+        hsn_sac: r.hsn_sac || r.hsn || '9003',
+        current_stock: Math.max(0, parseInt(r.current_stock || r.stock || '0', 10) || 0),
+        minimum_stock: Math.max(0, parseInt(r.minimum_stock || r.min_stock || '5', 10) || 5),
+        image_url: r.image_url || r.image || '',
+        description: r.description || '',
+        is_active: String(r.is_active || 'true').toLowerCase() !== 'false',
+      });
+    });
+
+    if (normalized.length === 0) {
+      throw new Error(errors[0] || 'No valid product rows found in CSV.');
+    }
+
+    const sb = await activeSupabase();
+    if (sb) {
+      const { error } = await sb.from('products').upsert(normalized, { onConflict: 'sku' });
+      if (error) throw new Error(error.message);
+      return { imported: normalized.length, skipped: errors.length, syncedToSupabase: true, errors };
+    }
+
+    const db = loadLocal();
+    normalized.forEach((item) => {
+      const idx = db.products.findIndex((p) => p.sku.toUpperCase() === item.sku);
+      if (idx >= 0) {
+        db.products[idx] = { ...db.products[idx], ...item, updated_at: new Date().toISOString() };
+      } else {
+        db.products.unshift({ id: uid('prd'), ...item, created_at: new Date().toISOString() });
+      }
+    });
+    saveLocal(db);
+    return { imported: normalized.length, skipped: errors.length, syncedToSupabase: false, errors };
+  },
+
+  // ---------------- CUSTOMERS & CRM (INCLUDING CSV AUTO-SYNC) ----------------
   async listCustomers(q = '', group = ''): Promise<Customer[]> {
     const sb = await activeSupabase();
     if (sb) {
@@ -607,6 +947,82 @@ export const storeApi = {
       );
     }
     return rows.sort((a, b) => b.registered_at.localeCompare(a.registered_at));
+  },
+
+  async importCustomersCsv(csvText: string): Promise<{
+    imported: number;
+    skipped: number;
+    syncedToSupabase: boolean;
+    errors: string[];
+  }> {
+    const { rows } = parseCsvText(csvText);
+    if (rows.length === 0) throw new Error('CSV file contains no customer rows.');
+
+    const normalized: {
+      customer_code: string;
+      full_name: string;
+      mobile: string;
+      email: string;
+      city: string;
+      category: string;
+      group_tag: string;
+      notes: string;
+      whatsapp_opt_in: boolean;
+      email_opt_in: boolean;
+      referral_code: string;
+    }[] = [];
+    const errors: string[] = [];
+
+    rows.forEach((r, idx) => {
+      const full_name = (r.full_name || r.name || r.customer_name || '').trim();
+      const mobile = (r.mobile || r.phone || '').trim();
+      if (!full_name || !mobile) {
+        errors.push(`Row ${idx + 2}: missing full_name or mobile`);
+        return;
+      }
+      const cleanDigits = mobile.replace(/\D/g, '').slice(-6);
+      normalized.push({
+        customer_code: (r.customer_code || r.code || `CUS-${cleanDigits || 2000 + idx}`).trim().toUpperCase(),
+        full_name,
+        mobile,
+        email: (r.email || '').trim(),
+        city: (r.city || '').trim(),
+        category: (r.category || 'Regular').trim(),
+        group_tag: (r.group_tag || r.group || 'General').trim(),
+        notes: (r.notes || '').trim(),
+        whatsapp_opt_in: String(r.whatsapp_opt_in || 'true').toLowerCase() !== 'false',
+        email_opt_in: String(r.email_opt_in || 'true').toLowerCase() !== 'false',
+        referral_code: (r.referral_code || `OPTI-${cleanDigits || 2000 + idx}`).trim().toUpperCase(),
+      });
+    });
+
+    if (normalized.length === 0) throw new Error(errors[0] || 'No valid customer rows found.');
+
+    const sb = await activeSupabase();
+    if (sb) {
+      const { error } = await sb.from('customers').upsert(normalized, { onConflict: 'mobile' });
+      if (error) throw new Error(error.message);
+      return { imported: normalized.length, skipped: errors.length, syncedToSupabase: true, errors };
+    }
+
+    const db = loadLocal();
+    normalized.forEach((c) => {
+      const idx = db.customers.findIndex((x) => x.mobile === c.mobile);
+      if (idx >= 0) {
+        db.customers[idx] = { ...db.customers[idx], ...c };
+      } else {
+        db.customers.unshift({
+          id: uid('cust'),
+          ...c,
+          ai_summary: '',
+          loyalty_points: '0.00',
+          loyalty_tier: 'SILVER',
+          registered_at: new Date().toISOString(),
+        });
+      }
+    });
+    saveLocal(db);
+    return { imported: normalized.length, skipped: errors.length, syncedToSupabase: false, errors };
   },
 
   async createCustomer(payload: {
@@ -1105,19 +1521,13 @@ export const storeApi = {
       const term = q.trim().toLowerCase();
       if (!term) return rows;
       return rows.filter(
-        (i) =>
-          i.invoice_number.toLowerCase().includes(term) ||
-          i.customer_name.toLowerCase().includes(term)
+        (i) => i.invoice_number.toLowerCase().includes(term) || i.customer_name.toLowerCase().includes(term)
       );
     }
     const db = loadLocal();
     const term = q.trim().toLowerCase();
     return term
-      ? db.invoices.filter(
-          (i) =>
-            i.invoice_number.toLowerCase().includes(term) ||
-            i.customer_name.toLowerCase().includes(term)
-        )
+      ? db.invoices.filter((i) => i.invoice_number.toLowerCase().includes(term) || i.customer_name.toLowerCase().includes(term))
       : [...db.invoices];
   },
 
@@ -1125,6 +1535,7 @@ export const storeApi = {
     customer_id: string;
     supply_type: string;
     items: {
+      product_id?: string | null;
       description: string;
       hsn_sac: string;
       quantity: number;
@@ -1140,6 +1551,7 @@ export const storeApi = {
     const computedItems: InvoiceItem[] = payload.items.map((it) => {
       const c = calcLineTotals(it.quantity, it.unit_price, it.discount_amount, it.gst_rate, payload.supply_type);
       return {
+        product_id: it.product_id || null,
         description: it.description,
         hsn_sac: it.hsn_sac || '9003',
         quantity: it.quantity,
@@ -1186,8 +1598,7 @@ export const storeApi = {
       const validPays = payload.payments.filter((p) => p.amount > 0);
       const paid = Math.min(grandTotal, validPays.reduce((a, p) => a + p.amount, 0));
       const balance = Math.max(0, grandTotal - paid);
-      const payStatus: Invoice['payment_status'] =
-        balance <= 0.01 ? 'PAID' : paid > 0 ? 'PARTIAL' : 'UNPAID';
+      const payStatus: Invoice['payment_status'] = balance <= 0.01 ? 'PAID' : paid > 0 ? 'PARTIAL' : 'UNPAID';
 
       const settings = await storeApi.getSettings();
       const invNum = `${settings.invoice_prefix}-${settings.next_invoice_number}`;
@@ -1220,6 +1631,12 @@ export const storeApi = {
         .single();
       if (iErr) throw new Error(iErr.message);
 
+      for (const it of payload.items) {
+        if (it.product_id) {
+          await storeApi.adjustProductStock(it.product_id, -Math.abs(it.quantity)).catch(() => undefined);
+        }
+      }
+
       for (const p of validPays) {
         await sb.from('payments').insert({
           receipt_number: `RCPT-${Math.floor(10000 + Math.random() * 89999)}`,
@@ -1238,13 +1655,9 @@ export const storeApi = {
         const newPts = parseFloat(cust.loyalty_points || '0') + earned;
         await sb
           .from('customers')
-          .update({
-            loyalty_points: round2(newPts),
-            loyalty_tier: newPts >= 300 ? 'GOLD' : 'SILVER',
-          })
+          .update({ loyalty_points: round2(newPts), loyalty_tier: newPts >= 300 ? 'GOLD' : 'SILVER' })
           .eq('id', cust.id);
       }
-
       return inv as Invoice;
     }
 
@@ -1267,8 +1680,7 @@ export const storeApi = {
     const validPays = payload.payments.filter((p) => p.amount > 0);
     const paid = Math.min(grandTotal, validPays.reduce((a, p) => a + p.amount, 0));
     const balance = Math.max(0, grandTotal - paid);
-    const payStatus: Invoice['payment_status'] =
-      balance <= 0.01 ? 'PAID' : paid > 0 ? 'PARTIAL' : 'UNPAID';
+    const payStatus: Invoice['payment_status'] = balance <= 0.01 ? 'PAID' : paid > 0 ? 'PARTIAL' : 'UNPAID';
 
     const invNum = `${db.settings.invoice_prefix}-${db.counters.invoice++}`;
     db.settings.next_invoice_number = db.counters.invoice;
@@ -1295,6 +1707,13 @@ export const storeApi = {
       items: computedItems,
     };
     db.invoices.unshift(inv);
+
+    payload.items.forEach((it) => {
+      if (it.product_id) {
+        const prod = db.products.find((p) => p.id === it.product_id);
+        if (prod) prod.current_stock = Math.max(0, prod.current_stock - Math.abs(it.quantity));
+      }
+    });
 
     validPays.forEach((p) => {
       db.payments.unshift({
@@ -1402,10 +1821,7 @@ export const storeApi = {
         .select()
         .single();
       if (cnErr) throw new Error(cnErr.message);
-      await sb
-        .from('invoices')
-        .update({ status: 'CANCELLED', payment_status: 'REFUNDED', balance_due: '0.00' })
-        .eq('id', invoiceId);
+      await sb.from('invoices').update({ status: 'CANCELLED', payment_status: 'REFUNDED', balance_due: '0.00' }).eq('id', invoiceId);
       await sb.from('payments').update({ status: 'REFUNDED' }).eq('invoice_id', invoiceId);
       return cn as CreditNote;
     }
@@ -1417,9 +1833,7 @@ export const storeApi = {
     inv.status = 'CANCELLED';
     inv.payment_status = 'REFUNDED';
     inv.balance_due = '0.00';
-    db.payments.forEach((p) => {
-      if (p.invoice_id === invoiceId) p.status = 'REFUNDED';
-    });
+    db.payments.forEach((p) => { if (p.invoice_id === invoiceId) p.status = 'REFUNDED'; });
     const cn: CreditNote = {
       id: uid('cn'),
       credit_note_number: `CN-${db.counters.cn++}`,
@@ -1541,6 +1955,71 @@ export const storeApi = {
     return [...loadLocal().commLogs];
   },
 
+  async recordManualPushLogs(payload: {
+    campaignName: string;
+    targetGroup: string;
+    channel: 'WHATSAPP' | 'EMAIL';
+    subject: string;
+    message: string;
+    entries: { customer: Customer; recipient: string; status?: string }[];
+  }): Promise<void> {
+    const logs: Omit<CommunicationLog, 'id'>[] = payload.entries.map((e) => ({
+      campaign_id: null,
+      customer_id: e.customer.id,
+      customer_name: e.customer.full_name,
+      recipient: e.recipient,
+      target_group: payload.targetGroup,
+      channel: payload.channel,
+      subject: payload.channel === 'EMAIL' ? payload.subject : '',
+      message_body: payload.message.replace(/\{\{customer_name\}\}/gi, e.customer.full_name),
+      status: e.status || 'SENT',
+      provider_message_id: null,
+      error_message: null,
+      sent_at: new Date().toISOString(),
+    }));
+
+    const sb = await activeSupabase();
+    if (sb) {
+      const { data: camp } = await sb
+        .from('campaigns')
+        .insert({
+          name: payload.campaignName,
+          channel: payload.channel,
+          target_group: payload.targetGroup,
+          recipient_count: logs.length,
+          sent_count: logs.length,
+          failed_count: 0,
+          subject: payload.subject,
+          message_body: payload.message,
+          status: 'SENT',
+        })
+        .select()
+        .single();
+      if (logs.length > 0) {
+        await sb.from('communication_logs').insert(logs.map((l) => ({ ...l, campaign_id: camp?.id || null })));
+      }
+      return;
+    }
+
+    const db = loadLocal();
+    const campId = uid('camp');
+    db.campaigns.unshift({
+      id: campId,
+      name: payload.campaignName,
+      channel: payload.channel,
+      target_group: payload.targetGroup,
+      recipient_count: logs.length,
+      sent_count: logs.length,
+      failed_count: 0,
+      subject: payload.subject,
+      message_body: payload.message,
+      status: 'SENT',
+      created_at: new Date().toISOString(),
+    });
+    logs.forEach((l) => db.commLogs.unshift({ id: uid('log'), ...l, campaign_id: campId }));
+    saveLocal(db);
+  },
+
   async pushGroupMessages(payload: {
     campaignName?: string;
     targetGroup: string;
@@ -1591,8 +2070,8 @@ export const storeApi = {
         if (!data.configured) {
           notes.push(
             ch === 'WHATSAPP'
-              ? 'Automated WhatsApp Business delivery is not yet activated — use the direct WhatsApp launch links to send manually.'
-              : 'Automated Email SMTP is not yet activated — use the direct Email launch links to send manually.'
+              ? 'WhatsApp Cloud API credentials not active yet on server — use the "Push All via WhatsApp Queue" button below.'
+              : 'Email SMTP not active yet on server — use the "Email All (BCC)" button below.'
           );
         }
         (data.results || []).forEach((r: { customer_id?: string; name: string; recipient: string; status: string; provider_message_id?: string; error?: string }) => {
@@ -1627,7 +2106,7 @@ export const storeApi = {
             subject: ch === 'EMAIL' ? payload.subject : '',
             message_body: payload.message.replace(/\{\{customer_name\}\}/gi, c.full_name),
             status: 'NOT_CONFIGURED',
-            error_message: `Automated messaging server offline at ${cfg.serverUrl}. Use direct launch buttons for manual dispatch.`,
+            error_message: 'Background push server not running — use "Email All (BCC)" or "Push All via WhatsApp Queue".',
             sent_at: new Date().toISOString(),
           });
         });
@@ -1658,9 +2137,7 @@ export const storeApi = {
         .select()
         .single();
       if (logsToWrite.length > 0) {
-        await sb
-          .from('communication_logs')
-          .insert(logsToWrite.map((l) => ({ ...l, campaign_id: camp?.id || null })));
+        await sb.from('communication_logs').insert(logsToWrite.map((l) => ({ ...l, campaign_id: camp?.id || null })));
       }
     } else {
       const db = loadLocal();
@@ -1686,7 +2163,7 @@ export const storeApi = {
       sentCount,
       failedCount,
       serverReachable,
-      note: notes.join(' ') || (serverReachable ? 'Dispatch processed.' : 'Node backend offline; queued locally.'),
+      note: notes.join(' ') || (serverReachable ? 'Dispatch processed.' : 'Background API server not running — use "Email All (BCC)" or "WhatsApp Queue" buttons directly.'),
     };
   },
 
@@ -1707,7 +2184,7 @@ export const storeApi = {
         return { draft: data.draft, configured: Boolean(data.configured), provider: data.provider || 'gemini' };
       }
     } catch {
-      // Fallback structured CRM draft when Node server is offline
+      // Fallback structured CRM draft when server is offline
     }
     return {
       configured: false,

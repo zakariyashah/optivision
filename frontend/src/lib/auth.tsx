@@ -7,6 +7,8 @@ const ROLE_PERMISSIONS: Record<UserRole, string[]> = {
   ADMIN: [
     'dashboard:view',
     'pos:operate',
+    'products:view',
+    'products:manage',
     'customers:view',
     'customers:manage',
     'prescriptions:view',
@@ -19,6 +21,8 @@ const ROLE_PERMISSIONS: Record<UserRole, string[]> = {
   OWNER: [
     'dashboard:view',
     'pos:operate',
+    'products:view',
+    'products:manage',
     'customers:view',
     'customers:manage',
     'prescriptions:view',
@@ -30,6 +34,7 @@ const ROLE_PERMISSIONS: Record<UserRole, string[]> = {
   CASHIER: [
     'dashboard:view',
     'pos:operate',
+    'products:view',
     'customers:view',
     'customers:manage',
     'prescriptions:view',

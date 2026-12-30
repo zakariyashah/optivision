@@ -1,12 +1,13 @@
 import React, { useEffect, useMemo, useState } from 'react';
-import { Download, Plus, Printer, Trash2, UserPlus } from 'lucide-react';
+import { Download, Package, Plus, Printer, Search, Trash2, UserPlus } from 'lucide-react';
 import { useAuth } from '../lib/auth';
 import { CUSTOMER_GROUPS, OPTICAL_PRESETS, calcLineTotals, storeApi } from '../lib/store';
 import { formatINR } from '../lib/format';
-import type { Coupon, Customer, Invoice } from '../types';
+import type { Coupon, Customer, Invoice, Product } from '../types';
 import { AlertBanner, Badge, Button, Card, Field, Modal, inputCls, statusTone } from '../components/ui';
 
 interface CartLine {
+  product_id?: string | null;
   description: string;
   hsn_sac: string;
   quantity: number;
@@ -18,7 +19,9 @@ interface CartLine {
 export function PosPage() {
   const { user } = useAuth();
   const [customers, setCustomers] = useState<Customer[]>([]);
+  const [products, setProducts] = useState<Product[]>([]);
   const [coupons, setCoupons] = useState<Coupon[]>([]);
+  const [productQuery, setProductQuery] = useState('');
   const [customerId, setCustomerId] = useState('');
   const [supplyType, setSupplyType] = useState<'INTRA_STATE' | 'INTER_STATE'>('INTRA_STATE');
   const [items, setItems] = useState<CartLine[]>([
@@ -41,7 +44,6 @@ export function PosPage() {
   const [alert, setAlert] = useState<{ tone: 'success' | 'error' | 'info'; text: string } | null>(null);
   const [submitting, setSubmitting] = useState(false);
 
-  // Quick Add Customer Modal
   const [addCustOpen, setAddCustOpen] = useState(false);
   const [newName, setNewName] = useState('');
   const [newMobile, setNewMobile] = useState('');
@@ -49,12 +51,26 @@ export function PosPage() {
   const [newGroup, setNewGroup] = useState('General');
 
   useEffect(() => {
-    Promise.all([storeApi.listCustomers(), storeApi.listCoupons()]).then(([c, cpns]) => {
+    Promise.all([storeApi.listCustomers(), storeApi.listCoupons(), storeApi.listProducts()]).then(([c, cpns, prods]) => {
       setCustomers(c);
       setCoupons(cpns);
+      setProducts(prods.filter((p) => p.is_active));
       if (c.length > 0) setCustomerId(c[0].id);
     });
   }, []);
+
+  const matchingProducts = useMemo(() => {
+    const term = productQuery.trim().toLowerCase();
+    const list = term
+      ? products.filter(
+          (p) =>
+            p.product_name.toLowerCase().includes(term) ||
+            p.sku.toLowerCase().includes(term) ||
+            (p.barcode || '').toLowerCase().includes(term)
+        )
+      : products;
+    return list.slice(0, 6);
+  }, [products, productQuery]);
 
   const totals = useMemo(() => {
     let taxable = 0;
@@ -80,6 +96,21 @@ export function PosPage() {
 
   const paidTotal = payments.reduce((a, p) => a + (Number.isFinite(p.amount) ? p.amount : 0), 0);
   const balanceDue = Math.max(0, totals.grandTotal - paidTotal);
+
+  const addCatalogProduct = (p: Product) => {
+    setItems((prev) => [
+      ...prev,
+      {
+        product_id: p.id,
+        description: `${p.product_name} (${p.sku})`,
+        hsn_sac: p.hsn_sac || '9003',
+        quantity: 1,
+        unit_price: parseFloat(p.selling_price) || 0,
+        discount_amount: 0,
+        gst_rate: parseFloat(p.gst_rate) || 12,
+      },
+    ]);
+  };
 
   const addPreset = (p: (typeof OPTICAL_PRESETS)[number]) => {
     setItems((prev) => [
@@ -133,6 +164,8 @@ export function PosPage() {
         created_by_email: user?.email,
       });
       setCreatedInvoice(inv);
+      const updatedProds = await storeApi.listProducts();
+      setProducts(updatedProds.filter((p) => p.is_active));
       setAlert({ tone: 'success', text: `Invoice ${inv.invoice_number} issued (${inv.payment_status}).` });
     } catch (err) {
       setAlert({ tone: 'error', text: err instanceof Error ? err.message : 'Billing failed' });
@@ -146,7 +179,7 @@ export function PosPage() {
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div>
           <h1 className="text-xl font-bold text-slate-900">POS & GST Billing</h1>
-          <p className="text-xs text-slate-500">Fast optical counter billing, GST calculation & split payments</p>
+          <p className="text-xs text-slate-500">Fast optical counter billing, live product lookup, GST calculation & split payments</p>
         </div>
         <Button variant="secondary" size="sm" onClick={() => setAddCustOpen(true)}>
           <UserPlus className="h-4 w-4" /> Quick Add Customer
@@ -182,10 +215,45 @@ export function PosPage() {
             </div>
           </Card>
 
-          <Card
-            title="2. Optical Line Items"
-            subtitle="Click a preset below or edit item details directly"
-          >
+          <Card title="2. Add Catalog Products or Optical Presets" subtitle="Scan barcode, pick catalog items with live stock, or add custom lines">
+            <div className="mb-3 relative">
+              <Search className="pointer-events-none absolute left-3 top-2.5 h-4 w-4 text-slate-400" />
+              <input
+                value={productQuery}
+                onChange={(e) => setProductQuery(e.target.value)}
+                placeholder="Search catalog by product name, SKU, or barcode…"
+                className={`${inputCls} pl-9`}
+              />
+            </div>
+
+            {matchingProducts.length > 0 && (
+              <div className="mb-4 grid grid-cols-1 gap-2 sm:grid-cols-2">
+                {matchingProducts.map((p) => (
+                  <button
+                    key={p.id}
+                    type="button"
+                    onClick={() => addCatalogProduct(p)}
+                    className="flex items-center gap-2.5 rounded-lg border border-slate-200 bg-white p-2 text-left text-xs hover:border-blue-400 hover:bg-blue-50/40"
+                  >
+                    {p.image_url ? (
+                      <img src={p.image_url} alt={p.product_name} className="h-9 w-9 rounded object-cover" />
+                    ) : (
+                      <div className="flex h-9 w-9 items-center justify-center rounded bg-slate-100 text-slate-400">
+                        <Package className="h-4 w-4" />
+                      </div>
+                    )}
+                    <div className="min-w-0 flex-1">
+                      <p className="truncate font-semibold text-slate-900">{p.product_name}</p>
+                      <p className="text-[11px] text-slate-500">
+                        {p.sku} • {formatINR(p.selling_price)} • Stock: {p.current_stock}
+                      </p>
+                    </div>
+                    <Plus className="h-4 w-4 text-blue-700" />
+                  </button>
+                ))}
+              </div>
+            )}
+
             <div className="mb-4 flex flex-wrap gap-1.5">
               {OPTICAL_PRESETS.map((p) => (
                 <button

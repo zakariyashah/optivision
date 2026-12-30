@@ -6,6 +6,7 @@ import { LoadingState } from './components/ui';
 import { LoginPage } from './pages/LoginPage';
 import { DashboardPage } from './pages/DashboardPage';
 import { PosPage } from './pages/PosPage';
+import { ProductsPage } from './pages/ProductsPage';
 import { CustomersPage } from './pages/CustomersPage';
 import { CustomerDetailPage } from './pages/CustomerDetailPage';
 import { PrescriptionsPage } from './pages/PrescriptionsPage';
@@ -46,6 +47,7 @@ export function AppRoutes() {
       >
         <Route index element={<GuardedRoute perm="dashboard:view"><DashboardPage /></GuardedRoute>} />
         <Route path="pos" element={<GuardedRoute perm="pos:operate"><PosPage /></GuardedRoute>} />
+        <Route path="products" element={<GuardedRoute perm="products:view"><ProductsPage /></GuardedRoute>} />
         <Route path="customers" element={<GuardedRoute perm="customers:view"><CustomersPage /></GuardedRoute>} />
         <Route path="customers/:id" element={<GuardedRoute perm="customers:view"><CustomerDetailPage /></GuardedRoute>} />
         <Route path="prescriptions" element={<GuardedRoute perm="prescriptions:view"><PrescriptionsPage /></GuardedRoute>} />

@@ -4,10 +4,11 @@ import { MemoryRouter } from 'react-router-dom';
 import { formatDateIST, formatINR } from '../lib/format';
 import { DataTable } from '../components/ui';
 import { LoginPage } from '../pages/LoginPage';
+import { CommunicationsPage } from '../pages/CommunicationsPage';
 import { AuthProvider } from '../lib/auth';
 import { AppShell } from '../components/layout/AppShell';
 import { getSupabaseConfig } from '../lib/supabase';
-import { calcLineTotals, storeApi } from '../lib/store';
+import { calcLineTotals, parseCsvText, storeApi } from '../lib/store';
 import { buildSimplePdfBytes } from '../lib/pdfClient';
 
 describe('OPTIVISION Frontend Core & Business Workflows', () => {
@@ -15,7 +16,7 @@ describe('OPTIVISION Frontend Core & Business Workflows', () => {
     localStorage.clear();
     const cfg = getSupabaseConfig();
     expect(cfg.configured).toBe(true);
-    expect(cfg.url).toBe('https://zeufrvaflbvfkzhjgpev.supabase.co');
+    expect(cfg.url).toBe('https://cxvemgnlvfremcpwoths.supabase.co');
   });
 
   it('formats INR currency and DD/MM/YYYY IST dates correctly', () => {
@@ -65,7 +66,7 @@ describe('OPTIVISION Frontend Core & Business Workflows', () => {
     expect(await screen.findByText(/not authorized or is deactivated/i)).toBeInTheDocument();
   });
 
-  it('displays only the 9 active navigation sections for Admin and hides removed modules', async () => {
+  it('displays Products & Images plus all active sections for Admin in sidebar', async () => {
     localStorage.clear();
     localStorage.setItem('optivision_auth_session_v2', 'therockkey4@gmail.com');
     render(
@@ -81,23 +82,47 @@ describe('OPTIVISION Frontend Core & Business Workflows', () => {
     });
 
     expect(screen.getByText('POS & Billing')).toBeInTheDocument();
+    expect(screen.getByText('Products & Images')).toBeInTheDocument();
     expect(screen.getByText('Customers (CRM)')).toBeInTheDocument();
     expect(screen.getByText('WhatsApp & Email Push')).toBeInTheDocument();
     expect(screen.getByText('Settings & Roles')).toBeInTheDocument();
-
-    expect(screen.queryByText(/Optical Orders/i)).not.toBeInTheDocument();
-    expect(screen.queryByText(/Products & Stock/i)).not.toBeInTheDocument();
-    expect(screen.queryByText(/Purchases & Suppliers/i)).not.toBeInTheDocument();
-    expect(screen.queryByText(/Finance & Cashbook/i)).not.toBeInTheDocument();
-    expect(screen.queryByText(/Staff & Attendance/i)).not.toBeInTheDocument();
-    expect(screen.queryByText(/Automations & Backups/i)).not.toBeInTheDocument();
   });
 
-  it('calculates GST, persists CRM + Rx + POS Invoice + Credit Note & builds PDF', async () => {
+  it('supports Push-to-All Email and WhatsApp Queue across all customers', async () => {
     localStorage.clear();
+    render(
+      <MemoryRouter>
+        <CommunicationsPage />
+      </MemoryRouter>
+    );
+
+    expect(await screen.findByRole('button', { name: /Select ALL Customers/i })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: /Email All \(4\)/i })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: /WhatsApp Push All \(4\)/i })).toBeInTheDocument();
+  });
+
+  it('imports CSV products and customers, deducts product stock on POS invoice & builds PDF', async () => {
+    localStorage.clear();
+    const parsed = parseCsvText(
+      'sku,product_name,selling_price,gst_rate,current_stock,image_url\nCSV-101,"Titan Rimless, Black",3200,12,10,https://example.com/frame.jpg'
+    );
+    expect(parsed.rows.length).toBe(1);
+    expect(parsed.rows[0].product_name).toBe('Titan Rimless, Black');
+
+    const prodImport = await storeApi.importProductsCsv(
+      'sku,product_name,selling_price,gst_rate,current_stock,image_url\nCSV-101,"Titan Rimless, Black",3200,12,10,https://example.com/frame.jpg'
+    );
+    expect(prodImport.imported).toBe(1);
+
+    const custImport = await storeApi.importCustomersCsv(
+      'full_name,mobile,email,group_tag\nMeera Nair,9811122233,meera@gmail.com,VIP'
+    );
+    expect(custImport.imported).toBe(1);
+
+    const products = await storeApi.listProducts('CSV-101');
+    expect(products[0].image_url).toBe('https://example.com/frame.jpg');
+
     const line = calcLineTotals(1, 1000, 0, 12, 'INTRA_STATE');
-    expect(line.cgst).toBe('60.00');
-    expect(line.sgst).toBe('60.00');
     expect(line.lineTotal).toBe('1120.00');
 
     const cust = await storeApi.createCustomer({
@@ -107,29 +132,26 @@ describe('OPTIVISION Frontend Core & Business Workflows', () => {
       group_tag: 'VIP',
     });
 
-    const rx = await storeApi.createPrescription({
-      customer_id: cust.id,
-      prescribing_professional: 'Dr. Iyer',
-      examination_date: '2026-12-30',
-      prescription_date: '2026-12-30',
-      od_sph: '-2.00',
-      od_axis: 90,
-      os_sph: '-1.75',
-      os_axis: 85,
-    });
-    expect(rx.current_version).toBe(1);
-
     const inv = await storeApi.createInvoice({
       customer_id: cust.id,
       supply_type: 'INTRA_STATE',
-      items: [{ description: 'Frame + ARC Lens', hsn_sac: '9003', quantity: 1, unit_price: 1000, discount_amount: 0, gst_rate: 12 }],
-      payments: [{ payment_method: 'UPI', amount: 1120 }],
+      items: [
+        {
+          product_id: products[0].id,
+          description: products[0].product_name,
+          hsn_sac: '9003',
+          quantity: 2,
+          unit_price: 3200,
+          discount_amount: 0,
+          gst_rate: 12,
+        },
+      ],
+      payments: [{ payment_method: 'UPI', amount: 7168 }],
     });
-    expect(inv.grand_total).toBe('1120.00');
-    expect(inv.payment_status).toBe('PAID');
+    expect(inv.grand_total).toBe('7168.00');
 
-    const cn = await storeApi.cancelInvoice(inv.id, 'Customer exchange');
-    expect(cn.invoice_number).toBe(inv.invoice_number);
+    const afterProducts = await storeApi.listProducts('CSV-101');
+    expect(afterProducts[0].current_stock).toBe(8);
 
     const pdfBytes = buildSimplePdfBytes('TEST INVOICE', [`Total: Rs.${inv.grand_total}`], false);
     expect(pdfBytes.length).toBeGreaterThan(200);

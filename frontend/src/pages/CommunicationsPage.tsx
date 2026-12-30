@@ -1,12 +1,18 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import { useSearchParams } from 'react-router-dom';
-import { ExternalLink, Mail, MessageSquare, Send, Sparkles, Users } from 'lucide-react';
+import { CheckCircle2, ExternalLink, Mail, MessageSquare, Send, Sparkles, Users } from 'lucide-react';
 import { CUSTOMER_GROUPS, storeApi } from '../lib/store';
 import { formatDateTimeIST } from '../lib/format';
 import type { Campaign, CommunicationLog, Customer } from '../types';
-import { AlertBanner, Badge, Button, Card, DataTable, Field, LoadingState, inputCls, statusTone } from '../components/ui';
+import { AlertBanner, Badge, Button, Card, DataTable, Field, LoadingState, Modal, inputCls, statusTone } from '../components/ui';
 
 const PUSH_TEMPLATES = [
+  {
+    id: 'all_update',
+    label: 'General Store Offer (All)',
+    subject: 'Special Offer & Eyewear Arrivals at OPTIVISION Opticals',
+    body: 'Hello {{customer_name}}, visit OPTIVISION Opticals this week for our latest frames, UV sunglasses & complimentary vision checkup!',
+  },
   {
     id: 'checkup',
     label: 'Annual Eye Checkup Reminder',
@@ -15,7 +21,7 @@ const PUSH_TEMPLATES = [
   },
   {
     id: 'vip_offer',
-    label: 'VIP Loyalty Exclusive Offer',
+    label: 'VIP Loyalty Exclusive',
     subject: 'VIP Members Exclusive: 15% Off New Arrivals at OPTIVISION',
     body: 'Hello {{customer_name}}, as a valued VIP member of OPTIVISION Opticals, enjoy priority styling and 15% off our latest titanium & blue-cut frames this weekend.',
   },
@@ -25,13 +31,13 @@ const PUSH_TEMPLATES = [
     subject: 'Payment Reminder — OPTIVISION Opticals',
     body: 'Hello {{customer_name}}, a quick reminder regarding your open invoice balance at OPTIVISION Opticals. Please pay at your convenience via UPI or in-store.',
   },
-  {
-    id: 'sunglasses',
-    label: 'Sunglass Seasonal Collection',
-    subject: 'Polarized UV400 Sunglasses — Fresh Arrivals at OPTIVISION',
-    body: 'Hello {{customer_name}}, beat the glare with our newly arrived UV400 polarized driving & prescription sunglasses. Visit OPTIVISION Opticals for a personalized fitting!',
-  },
 ];
+
+function formatWaLink(mobile: string, text: string): string {
+  const digits = mobile.replace(/\D/g, '');
+  const e164 = digits.length === 10 ? `91${digits}` : digits;
+  return `https://wa.me/${e164}?text=${encodeURIComponent(text)}`;
+}
 
 export function CommunicationsPage() {
   const [searchParams] = useSearchParams();
@@ -40,15 +46,19 @@ export function CommunicationsPage() {
   const [campaigns, setCampaigns] = useState<Campaign[]>([]);
   const [logs, setLogs] = useState<CommunicationLog[]>([]);
 
-  const [targetGroup, setTargetGroup] = useState<string>(searchParams.get('group') || 'VIP');
+  const [targetGroup, setTargetGroup] = useState<string>(searchParams.get('group') || 'ALL');
   const [selectedIds, setSelectedIds] = useState<string[]>([]);
   const [channel, setChannel] = useState<'WHATSAPP' | 'EMAIL' | 'BOTH'>('BOTH');
   const [campaignName, setCampaignName] = useState('');
-  const [subject, setSubject] = useState(PUSH_TEMPLATES[1].subject);
-  const [message, setMessage] = useState(PUSH_TEMPLATES[1].body);
+  const [subject, setSubject] = useState(PUSH_TEMPLATES[0].subject);
+  const [message, setMessage] = useState(PUSH_TEMPLATES[0].body);
   const [sending, setSending] = useState(false);
   const [aiBusy, setAiBusy] = useState(false);
   const [alert, setAlert] = useState<{ tone: 'success' | 'error' | 'info'; text: string } | null>(null);
+
+  // WhatsApp Push-to-All Interactive Batch Queue
+  const [waQueueOpen, setWaQueueOpen] = useState(false);
+  const [waDispatchedIds, setWaDispatchedIds] = useState<string[]>([]);
 
   const load = async () => {
     setLoading(true);
@@ -61,9 +71,17 @@ export function CommunicationsPage() {
       setCustomers(c);
       setCampaigns(camps);
       setLogs(commLogs);
+      const matched = targetGroup === 'ALL' ? c : c.filter((cust) => cust.group_tag === targetGroup);
+      setSelectedIds(matched.map((cust) => cust.id));
     } finally {
       setLoading(false);
     }
+  };
+
+  const refreshHistory = async () => {
+    const [camps, commLogs] = await Promise.all([storeApi.listCampaigns(), storeApi.listCommLogs()]);
+    setCampaigns(camps);
+    setLogs(commLogs);
   };
 
   useEffect(() => {
@@ -76,11 +94,21 @@ export function CommunicationsPage() {
 
   useEffect(() => {
     setSelectedIds(groupMembers.map((c) => c.id));
-  }, [targetGroup, customers.length]);
+  }, [targetGroup, customers]);
 
   const selectedCustomers = useMemo(
     () => groupMembers.filter((c) => selectedIds.includes(c.id)),
     [groupMembers, selectedIds]
+  );
+
+  const eligibleWhatsApp = useMemo(
+    () => selectedCustomers.filter((c) => c.whatsapp_opt_in && c.mobile.trim().length >= 8),
+    [selectedCustomers]
+  );
+
+  const eligibleEmail = useMemo(
+    () => selectedCustomers.filter((c) => c.email_opt_in && c.email.includes('@')),
+    [selectedCustomers]
   );
 
   const toggleMember = (id: string) => {
@@ -92,7 +120,7 @@ export function CommunicationsPage() {
     try {
       const res = await storeApi.generateAiDraft(
         '{{customer_name}}',
-        `Target Customer Group: ${targetGroup} (${selectedCustomers.length} recipients), Channel: ${channel}`,
+        `Target Group: ${targetGroup} (${selectedCustomers.length} customers), Channel: ${channel}`,
         `Write a crisp optical store outreach campaign for ${targetGroup} customers. Subject focus: ${subject}`
       );
       setMessage(res.draft);
@@ -107,10 +135,74 @@ export function CommunicationsPage() {
     }
   };
 
-  const handlePush = async (e: React.FormEvent) => {
+  const handleEmailAllDirect = async () => {
+    if (eligibleEmail.length === 0) {
+      setAlert({ tone: 'error', text: 'None of the selected customers have an email address opted in.' });
+      return;
+    }
+    const bccList = eligibleEmail.map((c) => c.email.trim()).join(',');
+    const bodyText =
+      eligibleEmail.length === 1
+        ? message.replace(/\{\{customer_name\}\}/gi, eligibleEmail[0].full_name)
+        : message.replace(/\{\{customer_name\}\}/gi, 'Valued Customer');
+
+    const mailtoUrl = `mailto:?bcc=${encodeURIComponent(bccList)}&subject=${encodeURIComponent(subject)}&body=${encodeURIComponent(bodyText)}`;
+    const a = document.createElement('a');
+    a.href = mailtoUrl;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+
+    await storeApi.recordManualPushLogs({
+      campaignName: campaignName || `${targetGroup} Email All (${eligibleEmail.length})`,
+      targetGroup,
+      channel: 'EMAIL',
+      subject,
+      message,
+      entries: eligibleEmail.map((c) => ({ customer: c, recipient: c.email, status: 'SENT' })),
+    });
+    setAlert({
+      tone: 'success',
+      text: `Opened batch email draft to ${eligibleEmail.length} recipient(s) via BCC and logged campaign.`,
+    });
+    await refreshHistory();
+  };
+
+  const openWaQueue = () => {
+    if (eligibleWhatsApp.length === 0) {
+      setAlert({ tone: 'error', text: 'None of the selected customers have a WhatsApp-eligible mobile number.' });
+      return;
+    }
+    setWaDispatchedIds([]);
+    setWaQueueOpen(true);
+  };
+
+  const sendWaCustomer = async (cust: Customer) => {
+    const personalized = message.replace(/\{\{customer_name\}\}/gi, cust.full_name);
+    window.open(formatWaLink(cust.mobile, personalized), '_blank', 'noopener,noreferrer');
+    if (!waDispatchedIds.includes(cust.id)) {
+      setWaDispatchedIds((prev) => [...prev, cust.id]);
+      await storeApi.recordManualPushLogs({
+        campaignName: campaignName || `${targetGroup} WhatsApp Push`,
+        targetGroup,
+        channel: 'WHATSAPP',
+        subject: '',
+        message,
+        entries: [{ customer: cust, recipient: cust.mobile, status: 'SENT' }],
+      });
+      await refreshHistory();
+    }
+  };
+
+  const sendNextWa = async () => {
+    const next = eligibleWhatsApp.find((c) => !waDispatchedIds.includes(c.id));
+    if (next) await sendWaCustomer(next);
+  };
+
+  const handleServerAutoPush = async (e: React.FormEvent) => {
     e.preventDefault();
     if (selectedCustomers.length === 0) {
-      setAlert({ tone: 'error', text: 'Select at least one customer recipient in the target group.' });
+      setAlert({ tone: 'error', text: 'Select at least one customer recipient.' });
       return;
     }
     setSending(true);
@@ -126,9 +218,9 @@ export function CommunicationsPage() {
       });
       setAlert({
         tone: res.sentCount > 0 ? 'success' : 'info',
-        text: `Batch processed: ${res.sentCount} sent, ${res.failedCount} pending/not configured. ${res.note}`,
+        text: `Automated dispatch: ${res.sentCount} sent, ${res.failedCount} pending/manual. ${res.note}`,
       });
-      await load();
+      await refreshHistory();
     } catch (err) {
       setAlert({ tone: 'error', text: err instanceof Error ? err.message : 'Push dispatch error' });
     } finally {
@@ -138,38 +230,63 @@ export function CommunicationsPage() {
 
   if (loading) return <LoadingState label="Loading WhatsApp & Email Push Centre…" />;
 
+  const pendingWaCount = eligibleWhatsApp.filter((c) => !waDispatchedIds.includes(c.id)).length;
+
   return (
     <div className="space-y-6">
-      <div>
-        <h1 className="text-xl font-bold text-slate-900">WhatsApp & Email Group Push</h1>
-        <p className="text-xs text-slate-500">
-          Target specific customer CRM groups or individuals for automated WhatsApp Cloud API & SMTP Email campaigns
-        </p>
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <div>
+          <h1 className="text-xl font-bold text-slate-900">WhatsApp & Email Push (All & Groups)</h1>
+          <p className="text-xs text-slate-500">
+            Send announcements, eye-checkup reminders & offers to ALL customers or specific CRM groups via Email BCC, WhatsApp Batch Queue, or automated API
+          </p>
+        </div>
+        <Button
+          size="sm"
+          variant={targetGroup === 'ALL' ? 'primary' : 'secondary'}
+          onClick={() => setTargetGroup('ALL')}
+        >
+          <Users className="h-4 w-4" /> Select ALL Customers ({customers.length})
+        </Button>
       </div>
 
       {alert && <AlertBanner tone={alert.tone} message={alert.text} onClose={() => setAlert(null)} />}
 
-      <div className="grid grid-cols-1 gap-6 lg:grid-cols-3">
-        <Card title="1. Target Customer Group" subtitle={`${selectedCustomers.length} of ${groupMembers.length} opted-in selected`}>
-          <div className="space-y-3">
-            <Field label="Filter by CRM Group">
-              <select value={targetGroup} onChange={(e) => setTargetGroup(e.target.value)} className={inputCls}>
-                <option value="ALL">ALL Customers ({customers.length})</option>
-                {CUSTOMER_GROUPS.map((g) => {
-                  const count = customers.filter((c) => c.group_tag === g).length;
-                  return (
-                    <option key={g} value={g}>
-                      {g} ({count})
-                    </option>
-                  );
-                })}
-              </select>
-            </Field>
+      <div className="flex flex-wrap gap-1.5">
+        <button
+          type="button"
+          onClick={() => setTargetGroup('ALL')}
+          className={`rounded-lg px-3 py-1.5 text-xs font-medium ${
+            targetGroup === 'ALL' ? 'bg-blue-700 text-white' : 'border border-slate-200 bg-white text-slate-700'
+          }`}
+        >
+          ALL ({customers.length})
+        </button>
+        {CUSTOMER_GROUPS.map((g) => {
+          const count = customers.filter((c) => c.group_tag === g).length;
+          return (
+            <button
+              key={g}
+              type="button"
+              onClick={() => setTargetGroup(g)}
+              className={`rounded-lg px-3 py-1.5 text-xs font-medium ${
+                targetGroup === g ? 'bg-blue-700 text-white' : 'border border-slate-200 bg-white text-slate-700'
+              }`}
+            >
+              {g} ({count})
+            </button>
+          );
+        })}
+      </div>
 
+      <div className="grid grid-cols-1 gap-6 lg:grid-cols-3">
+        <Card
+          title="1. Target Recipients"
+          subtitle={`${selectedCustomers.length} selected • ${eligibleWhatsApp.length} WhatsApp • ${eligibleEmail.length} Email`}
+        >
+          <div className="space-y-3">
             <div className="flex items-center justify-between text-xs">
-              <span className="flex items-center gap-1 font-medium text-slate-700">
-                <Users className="h-3.5 w-3.5" /> Group Members
-              </span>
+              <span className="font-medium text-slate-700">Group: {targetGroup}</span>
               <div className="flex gap-2">
                 <button type="button" onClick={() => setSelectedIds(groupMembers.map((c) => c.id))} className="text-blue-700 hover:underline">
                   Select All
@@ -180,19 +297,14 @@ export function CommunicationsPage() {
               </div>
             </div>
 
-            <div className="max-h-72 space-y-1.5 overflow-y-auto pr-1">
+            <div className="max-h-80 space-y-1.5 overflow-y-auto pr-1">
               {groupMembers.length === 0 ? (
                 <p className="rounded-lg bg-slate-50 p-3 text-xs text-slate-500">
-                  No customers currently assigned to "{targetGroup}". Assign groups in Customers (CRM).
+                  No customers currently assigned to "{targetGroup}".
                 </p>
               ) : (
                 groupMembers.map((c) => {
-                  const waHref = `https://wa.me/${c.mobile.replace(/\D/g, '').replace(/^(\d{10})$/, '91$1')}?text=${encodeURIComponent(
-                    message.replace(/\{\{customer_name\}\}/gi, c.full_name)
-                  )}`;
-                  const mailHref = `mailto:${c.email}?subject=${encodeURIComponent(subject)}&body=${encodeURIComponent(
-                    message.replace(/\{\{customer_name\}\}/gi, c.full_name)
-                  )}`;
+                  const personalized = message.replace(/\{\{customer_name\}\}/gi, c.full_name);
                   return (
                     <div key={c.id} className="flex items-center justify-between gap-2 rounded-lg border border-slate-200 p-2 text-xs">
                       <label className="flex min-w-0 flex-1 cursor-pointer items-center gap-2">
@@ -208,12 +320,22 @@ export function CommunicationsPage() {
                       </label>
                       <div className="flex gap-1">
                         {c.whatsapp_opt_in && (
-                          <a href={waHref} target="_blank" rel="noreferrer" title="Manual WhatsApp launch" className="rounded p-1 text-emerald-700 hover:bg-emerald-50">
+                          <a
+                            href={formatWaLink(c.mobile, personalized)}
+                            target="_blank"
+                            rel="noreferrer"
+                            title="Open WhatsApp"
+                            className="rounded p-1 text-emerald-700 hover:bg-emerald-50"
+                          >
                             <ExternalLink className="h-3.5 w-3.5" />
                           </a>
                         )}
                         {c.email && c.email_opt_in && (
-                          <a href={mailHref} title="Manual Email launch" className="rounded p-1 text-blue-700 hover:bg-blue-50">
+                          <a
+                            href={`mailto:${c.email}?subject=${encodeURIComponent(subject)}&body=${encodeURIComponent(personalized)}`}
+                            title="Open Email"
+                            className="rounded p-1 text-blue-700 hover:bg-blue-50"
+                          >
                             <Mail className="h-3.5 w-3.5" />
                           </a>
                         )}
@@ -226,8 +348,8 @@ export function CommunicationsPage() {
           </div>
         </Card>
 
-        <Card title="2. Compose & Auto-Push Campaign" className="lg:col-span-2">
-          <form onSubmit={handlePush} className="space-y-4">
+        <Card title="2. Compose & Push to All / Group" className="lg:col-span-2">
+          <form onSubmit={handleServerAutoPush} className="space-y-4">
             <div className="flex flex-wrap gap-1.5">
               {PUSH_TEMPLATES.map((tpl) => (
                 <button
@@ -253,33 +375,40 @@ export function CommunicationsPage() {
                   className={inputCls}
                 />
               </Field>
-              <Field label="Push Channel">
+              <Field label="Auto-Push Channel">
                 <select value={channel} onChange={(e) => setChannel(e.target.value as 'WHATSAPP' | 'EMAIL' | 'BOTH')} className={inputCls}>
                   <option value="BOTH">Both WhatsApp + Email</option>
                   <option value="WHATSAPP">WhatsApp Business Only</option>
-                  <option value="EMAIL">Email Only (SMTP)</option>
+                  <option value="EMAIL">Email Only</option>
                 </select>
               </Field>
             </div>
 
-            {(channel === 'EMAIL' || channel === 'BOTH') && (
-              <Field label="Email Subject" required>
-                <input required value={subject} onChange={(e) => setSubject(e.target.value)} className={inputCls} />
-              </Field>
-            )}
+            <Field label="Email Subject" required>
+              <input required value={subject} onChange={(e) => setSubject(e.target.value)} className={inputCls} />
+            </Field>
 
             <Field label="Message Body (supports {{customer_name}})" required>
               <textarea required rows={5} value={message} onChange={(e) => setMessage(e.target.value)} className={inputCls} />
             </Field>
 
-            <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="flex flex-wrap items-center justify-between gap-2 border-t border-slate-100 pt-3">
               <Button type="button" variant="secondary" onClick={handleAiDraft} disabled={aiBusy}>
                 <Sparkles className="h-4 w-4" /> {aiBusy ? 'Drafting…' : 'AI Draft Copy'}
               </Button>
-              <Button type="submit" disabled={sending || selectedCustomers.length === 0}>
-                <Send className="h-4 w-4" />
-                {sending ? 'Dispatching Batch…' : `Auto-Push to ${selectedCustomers.length} Customer(s)`}
-              </Button>
+
+              <div className="flex flex-wrap gap-2">
+                <Button type="button" variant="secondary" onClick={handleEmailAllDirect} disabled={eligibleEmail.length === 0}>
+                  <Mail className="h-4 w-4 text-blue-700" /> Email All ({eligibleEmail.length})
+                </Button>
+                <Button type="button" variant="secondary" onClick={openWaQueue} disabled={eligibleWhatsApp.length === 0}>
+                  <MessageSquare className="h-4 w-4 text-emerald-700" /> WhatsApp Push All ({eligibleWhatsApp.length})
+                </Button>
+                <Button type="submit" disabled={sending || selectedCustomers.length === 0}>
+                  <Send className="h-4 w-4" />
+                  {sending ? 'Dispatching…' : `Auto-Push Server (${selectedCustomers.length})`}
+                </Button>
+              </div>
             </div>
           </form>
         </Card>
@@ -321,6 +450,44 @@ export function CommunicationsPage() {
           />
         </Card>
       </div>
+
+      <Modal open={waQueueOpen} onClose={() => setWaQueueOpen(false)} title={`WhatsApp Push-to-All Queue (${eligibleWhatsApp.length} Customers)`} size="lg">
+        <div className="space-y-4">
+          <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg bg-slate-50 p-3 text-xs">
+            <span>
+              Sent: <strong>{waDispatchedIds.length}</strong> / {eligibleWhatsApp.length} ({pendingWaCount} remaining)
+            </span>
+            <Button size="sm" onClick={sendNextWa} disabled={pendingWaCount === 0}>
+              <ExternalLink className="h-3.5 w-3.5" />
+              {pendingWaCount > 0 ? `Send Next in WhatsApp (${pendingWaCount} left)` : 'All Customers Opened'}
+            </Button>
+          </div>
+
+          <div className="max-h-96 space-y-2 overflow-y-auto pr-1">
+            {eligibleWhatsApp.map((c) => {
+              const done = waDispatchedIds.includes(c.id);
+              const personalized = message.replace(/\{\{customer_name\}\}/gi, c.full_name);
+              return (
+                <div key={c.id} className="flex items-center justify-between gap-3 rounded-lg border border-slate-200 p-3 text-xs">
+                  <div className="min-w-0 flex-1">
+                    <p className="font-semibold text-slate-900">{c.full_name} ({c.mobile})</p>
+                    <p className="mt-0.5 line-clamp-2 text-slate-500">{personalized}</p>
+                  </div>
+                  {done ? (
+                    <Badge tone="emerald">
+                      <CheckCircle2 className="mr-1 h-3 w-3" /> SENT
+                    </Badge>
+                  ) : (
+                    <Button size="sm" variant="secondary" onClick={() => sendWaCustomer(c)}>
+                      <ExternalLink className="h-3.5 w-3.5" /> Send
+                    </Button>
+                  )}
+                </div>
+              );
+            })}
+          </div>
+        </div>
+      </Modal>
     </div>
   );
 }

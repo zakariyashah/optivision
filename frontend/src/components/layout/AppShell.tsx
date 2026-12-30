@@ -11,6 +11,7 @@ import {
   LogOut,
   Menu,
   MessageSquare,
+  Package,
   Search,
   Settings,
   Users,
@@ -22,6 +23,7 @@ import { Badge, statusTone } from '../ui';
 const NAV_ITEMS = [
   { to: '/', label: 'Dashboard', icon: LayoutDashboard, perm: 'dashboard:view' },
   { to: '/pos', label: 'POS & Billing', icon: CreditCard, perm: 'pos:operate' },
+  { to: '/products', label: 'Products & Images', icon: Package, perm: 'products:view' },
   { to: '/customers', label: 'Customers (CRM)', icon: Users, perm: 'customers:view' },
   { to: '/prescriptions', label: 'Prescriptions', icon: Eye, perm: 'prescriptions:view' },
   { to: '/invoices', label: 'Invoices & Refunds', icon: FileText, perm: 'pos:operate' },

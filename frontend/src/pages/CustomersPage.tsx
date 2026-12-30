@@ -1,12 +1,15 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { Link, useSearchParams } from 'react-router-dom';
-import { Download, GitMerge, Plus, Search } from 'lucide-react';
-import { CUSTOMER_GROUPS, storeApi } from '../lib/store';
+import { Download, GitMerge, Plus, Search, Upload } from 'lucide-react';
+import { useAuth } from '../lib/auth';
+import { CUSTOMER_GROUPS, buildCsvText, storeApi } from '../lib/store';
 import { formatDateIST } from '../lib/format';
 import type { Customer } from '../types';
 import { AlertBanner, Badge, Button, Card, DataTable, Field, LoadingState, Modal, inputCls, statusTone } from '../components/ui';
 
 export function CustomersPage() {
+  const { hasPermission } = useAuth();
+  const canBulkManage = hasPermission('products:manage') || hasPermission('settings:manage');
   const [searchParams] = useSearchParams();
   const [loading, setLoading] = useState(true);
   const [customers, setCustomers] = useState<Customer[]>([]);
@@ -18,6 +21,7 @@ export function CustomersPage() {
   const [mergeOpen, setMergeOpen] = useState(false);
   const [primaryId, setPrimaryId] = useState('');
   const [duplicateId, setDuplicateId] = useState('');
+  const csvInputRef = useRef<HTMLInputElement | null>(null);
 
   const [form, setForm] = useState({
     full_name: '',
@@ -85,19 +89,38 @@ export function CustomersPage() {
     }
   };
 
+  const handleCsvImport = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file) return;
+    try {
+      const text = await file.text();
+      const res = await storeApi.importCustomersCsv(text);
+      setAlert({
+        tone: 'success',
+        text: `Imported/updated ${res.imported} customer(s)${res.syncedToSupabase ? ' directly in Supabase!' : ' in local CRM.'}${res.skipped > 0 ? ` (${res.skipped} skipped)` : ''}`,
+      });
+      await load();
+    } catch (err) {
+      setAlert({ tone: 'error', text: err instanceof Error ? err.message : 'CSV import failed' });
+    }
+  };
+
   const exportCsv = () => {
-    const headers = ['Code', 'Name', 'Mobile', 'Email', 'City', 'Group', 'Loyalty Points', 'Registered'];
+    const headers = ['customer_code', 'full_name', 'mobile', 'email', 'city', 'category', 'group_tag', 'whatsapp_opt_in', 'email_opt_in', 'notes'];
     const rows = customers.map((c) => [
       c.customer_code,
       c.full_name,
       c.mobile,
       c.email,
       c.city,
+      c.category,
       c.group_tag,
-      c.loyalty_points,
-      formatDateIST(c.registered_at),
+      c.whatsapp_opt_in,
+      c.email_opt_in,
+      c.notes,
     ]);
-    const csv = [headers, ...rows].map((r) => r.map((x) => `"${String(x || '').replace(/"/g, '""')}"`).join(',')).join('\n');
+    const csv = buildCsvText(headers, rows);
     const blob = new Blob([csv], { type: 'text/csv;charset=utf-8' });
     const url = URL.createObjectURL(blob);
     const a = document.createElement('a');
@@ -112,12 +135,20 @@ export function CustomersPage() {
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div>
           <h1 className="text-xl font-bold text-slate-900">Customers (CRM)</h1>
-          <p className="text-xs text-slate-500">Customer profiles, segments/groups, opt-ins & 360° timelines</p>
+          <p className="text-xs text-slate-500">Customer profiles, segments/groups, opt-ins, CSV sync & 360° timelines</p>
         </div>
         <div className="flex flex-wrap gap-2">
           <Button size="sm" variant="secondary" onClick={exportCsv}>
             <Download className="h-4 w-4" /> Export CSV
           </Button>
+          {canBulkManage && (
+            <>
+              <input ref={csvInputRef} type="file" accept=".csv,text/csv" onChange={handleCsvImport} className="hidden" />
+              <Button size="sm" variant="secondary" onClick={() => csvInputRef.current?.click()}>
+                <Upload className="h-4 w-4" /> Import CSV
+              </Button>
+            </>
+          )}
           <Button size="sm" variant="secondary" onClick={() => setMergeOpen(true)}>
             <GitMerge className="h-4 w-4" /> Merge Duplicates
           </Button>

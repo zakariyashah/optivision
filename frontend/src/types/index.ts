@@ -27,6 +27,30 @@ export interface StoreSettings {
   ai_enabled: boolean;
 }
 
+export interface Product {
+  id: string;
+  sku: string;
+  barcode: string;
+  product_name: string;
+  brand: string;
+  category: string;
+  model: string;
+  colour: string;
+  size: string;
+  material: string;
+  purchase_price: string;
+  selling_price: string;
+  gst_rate: string;
+  hsn_sac: string;
+  current_stock: number;
+  minimum_stock: number;
+  image_url: string;
+  description: string;
+  is_active: boolean;
+  created_at?: string;
+  updated_at?: string;
+}
+
 export interface Customer {
   id: string;
   customer_code: string;
@@ -106,6 +130,7 @@ export interface Prescription {
 }
 
 export interface InvoiceItem {
+  product_id?: string | null;
   description: string;
   hsn_sac: string;
   quantity: number;
