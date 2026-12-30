@@ -1,10 +1,20 @@
-name: OPTIVISION CI
+name: OPTIVISION CI & Pages Deploy
 
 on:
   push:
     branches: [main, feat/optivision-erp]
   pull_request:
     branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+
+concurrency:
+  group: pages
+  cancel-in-progress: true
 
 jobs:
   server-tests:
@@ -38,3 +48,19 @@ jobs:
       - run: npm run typecheck
       - run: npm test
       - run: npm run build
+      - uses: actions/upload-pages-artifact@v3
+        if: github.event_name == 'push' && (github.ref == 'refs/heads/feat/optivision-erp' || github.ref == 'refs/heads/main')
+        with:
+          path: frontend/dist
+
+  deploy-pages:
+    if: github.event_name == 'push' && (github.ref == 'refs/heads/feat/optivision-erp' || github.ref == 'refs/heads/main')
+    needs: [server-tests, frontend-tests-and-build]
+    runs-on: ubuntu-latest
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - uses: actions/configure-pages@v5
+      - id: deployment
+        uses: actions/deploy-pages@v4
