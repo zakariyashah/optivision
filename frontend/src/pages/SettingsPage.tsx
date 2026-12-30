@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react';
-import { api } from '../lib/api';
+import { api, getApiMode, getRemoteApiUrl, setServerConfig, testRemoteHealth, type ApiMode } from '../lib/api';
 import { formatDateTimeIST } from '../lib/format';
 import { AlertBanner, Badge, Button, Card, ConfirmDialog, DataTable, Field, LoadingState, inputCls } from '../components/ui';
 
@@ -13,6 +13,8 @@ export function SettingsPage() {
   const [msg, setMsg] = useState<string | null>(null);
   const [err, setErr] = useState<string | null>(null);
   const [confirmClear, setConfirmClear] = useState(false);
+  const [connMode, setConnMode] = useState<ApiMode>(getApiMode());
+  const [connUrl, setConnUrl] = useState(getRemoteApiUrl());
 
   const load = async () => {
     setLoading(true);
@@ -99,8 +101,39 @@ export function SettingsPage() {
           </form>
         </Card>
 
-        <Card title="External Integrations Status & Demo Data">
+        <Card title="Backend API Server & External Integrations">
           <div className="space-y-2.5 text-xs">
+            <div className="rounded-lg border border-slate-200 bg-slate-50 p-3 space-y-2">
+              <div className="flex items-center justify-between">
+                <span className="font-semibold text-slate-800">Active Mode: {connMode === 'remote' ? 'FastAPI Backend' : 'Browser Local Store'}</span>
+                <div className="flex gap-1">
+                  <Button size="sm" variant={connMode === 'browser' ? 'primary' : 'secondary'} onClick={() => { setConnMode('browser'); setServerConfig('browser'); window.location.reload(); }}>Browser</Button>
+                  <Button size="sm" variant={connMode === 'remote' ? 'primary' : 'secondary'} onClick={() => { setConnMode('remote'); setServerConfig('remote', connUrl); }}>FastAPI</Button>
+                </div>
+              </div>
+              {connMode === 'remote' && (
+                <div className="flex gap-1.5">
+                  <input value={connUrl} onChange={(e) => setConnUrl(e.target.value)} placeholder="https://optivision-api.onrender.com/api" className={`${inputCls} flex-1 py-1 text-xs`} />
+                  <Button
+                    size="sm"
+                    variant="secondary"
+                    onClick={async () => {
+                      setErr(null);
+                      try {
+                        setServerConfig('remote', connUrl);
+                        const h = await testRemoteHealth(connUrl);
+                        setMsg(`FastAPI connected (${h.service}: ${h.status}). Re-login if switching servers.`);
+                        load();
+                      } catch (e) {
+                        setErr(e instanceof Error ? e.message : 'FastAPI connection failed');
+                      }
+                    }}
+                  >
+                    Connect &amp; Test
+                  </Button>
+                </div>
+              )}
+            </div>
             {Object.entries(integ).map(([key, val]) => {
               const ok = Boolean(val.connected ?? val.configured);
               return (

@@ -19,7 +19,7 @@ class Settings(BaseSettings):
     APP_TIMEZONE: str = "Asia/Kolkata"
     DEFAULT_CURRENCY: str = "INR"
     FRONTEND_URL: str = "http://localhost:5173"
-    BACKEND_CORS_ORIGINS: str = "http://localhost:5173,http://localhost:3000"
+    BACKEND_CORS_ORIGINS: str = "http://localhost:5173,http://localhost:3000,https://zakariyashah.github.io"
 
     JWT_SECRET_KEY: str = "dev-only-change-in-production-optivision-secret-key-32bytes"
     JWT_ALGORITHM: str = "HS256"

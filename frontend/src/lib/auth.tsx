@@ -1,5 +1,5 @@
 import React, { createContext, useCallback, useContext, useEffect, useState } from 'react';
-import { api, getToken, setActiveStoreId, setToken } from './api';
+import { api, getApiMode, getToken, setActiveStoreId, setToken } from './api';
 import type { AuthUser, NotificationItem, StoreInfo } from '../types';
 
 interface AuthContextValue {
@@ -71,7 +71,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   }, [hydrate]);
 
   useEffect(() => {
-    if (!user) return;
+    if (!user || getApiMode() !== 'remote') return;
     const token = getToken();
     if (!token) return;
     const es = new EventSource(`${api.baseUrl}/realtime/stream?token=${encodeURIComponent(token)}`);
