@@ -6,10 +6,18 @@ import { DataTable } from '../components/ui';
 import { LoginPage } from '../pages/LoginPage';
 import { AuthProvider } from '../lib/auth';
 import { AppShell } from '../components/layout/AppShell';
+import { getSupabaseConfig } from '../lib/supabase';
 import { calcLineTotals, storeApi } from '../lib/store';
 import { buildSimplePdfBytes } from '../lib/pdfClient';
 
 describe('OPTIVISION Frontend Core & Business Workflows', () => {
+  it('pre-configures public Supabase project endpoint safely', () => {
+    localStorage.clear();
+    const cfg = getSupabaseConfig();
+    expect(cfg.configured).toBe(true);
+    expect(cfg.url).toBe('https://zeufrvaflbvfkzhjgpev.supabase.co');
+  });
+
   it('formats INR currency and DD/MM/YYYY IST dates correctly', () => {
     expect(formatINR('12500.5')).toContain('12,500.50');
     expect(formatINR('12500.5')).toContain('₹');
@@ -35,7 +43,7 @@ describe('OPTIVISION Frontend Core & Business Workflows', () => {
     expect(screen.getByText('Row Alpha')).toBeInTheDocument();
   });
 
-  it('renders Google OAuth login and validates unauthorized Gmail attempts', async () => {
+  it('renders clean commercial Google OAuth login and validates unauthorized Gmail attempts', async () => {
     localStorage.clear();
     render(
       <MemoryRouter>
@@ -46,8 +54,11 @@ describe('OPTIVISION Frontend Core & Business Workflows', () => {
     );
 
     expect(await screen.findByRole('button', { name: /Continue with Google/i })).toBeInTheDocument();
+    expect(screen.queryByText(/Supabase Project URL/i)).not.toBeInTheDocument();
+    expect(screen.queryByText(/therockkey4@gmail\.com/i)).not.toBeInTheDocument();
 
-    const input = screen.getByPlaceholderText('you@gmail.com');
+    fireEvent.click(screen.getByRole('button', { name: /Use authorized staff Gmail/i }));
+    const input = screen.getByPlaceholderText('name@gmail.com');
     fireEvent.change(input, { target: { value: 'unknown.user@gmail.com' } });
     fireEvent.click(screen.getByRole('button', { name: /^Sign In with Gmail$/i }));
 

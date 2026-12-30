@@ -139,7 +139,13 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       },
     });
     if (error) {
-      setAuthError(error.message);
+      if (error.message.toLowerCase().includes('provider') || error.message.toLowerCase().includes('enabled')) {
+        setAuthError(
+          'Google Sign-In is not enabled yet in Supabase Authentication. Enable the Google provider in your Supabase Dashboard or use authorized staff Gmail sign-in below.'
+        );
+      } else {
+        setAuthError(error.message);
+      }
     }
   };
 

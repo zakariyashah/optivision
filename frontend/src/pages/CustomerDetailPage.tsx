@@ -88,7 +88,7 @@ export function CustomerDetailPage() {
     setAiInfo(
       res.configured
         ? `Generated via ${res.provider}`
-        : 'AI template hook ready — add GEMINI_API_KEY in server/.env for full generative personalization.'
+        : 'Template draft prepared. Connect your AI key on the messaging server for full AI personalization.'
     );
   };
 

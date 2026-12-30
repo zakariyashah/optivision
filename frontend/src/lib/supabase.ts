@@ -2,6 +2,11 @@ import { createClient, type SupabaseClient } from '@supabase/supabase-js';
 
 const STORAGE_KEY = 'optivision_supabase_cfg_v1';
 
+// Public client configuration (publishable key only — never store secret/service_role keys in frontend)
+export const DEFAULT_SUPABASE_URL = 'https://zeufrvaflbvfkzhjgpev.supabase.co';
+export const DEFAULT_SUPABASE_PUBLISHABLE_KEY = 'sb_publishable_Fee3NS2lFYshmDAN_qnXkg_YaiIL7tb';
+export const DEFAULT_SERVER_URL = 'http://localhost:4000';
+
 interface StoredConfig {
   url?: string;
   anonKey?: string;
@@ -31,9 +36,9 @@ export function getSupabaseConfig(): {
   const envKey = (import.meta.env.VITE_SUPABASE_ANON_KEY || '').trim();
   const envServer = (import.meta.env.VITE_SERVER_URL || '').trim();
 
-  const url = (stored.url || envUrl).trim();
-  const anonKey = (stored.anonKey || envKey).trim();
-  const serverUrl = (stored.serverUrl || envServer || 'http://localhost:4000').trim().replace(/\/+$/, '');
+  const url = (stored.url || envUrl || DEFAULT_SUPABASE_URL).trim().replace(/\/+$/, '');
+  const anonKey = (stored.anonKey || envKey || DEFAULT_SUPABASE_PUBLISHABLE_KEY).trim();
+  const serverUrl = (stored.serverUrl || envServer || DEFAULT_SERVER_URL).trim().replace(/\/+$/, '');
 
   const looksValid =
     /^https:\/\/[a-z0-9-]+\.supabase\.co$/i.test(url) &&
@@ -56,7 +61,7 @@ export function saveSupabaseConfig(url: string, anonKey: string, serverUrl?: str
     JSON.stringify({
       url: url.trim().replace(/\/+$/, ''),
       anonKey: anonKey.trim(),
-      serverUrl: (serverUrl ?? existing.serverUrl ?? 'http://localhost:4000').trim().replace(/\/+$/, ''),
+      serverUrl: (serverUrl ?? existing.serverUrl ?? DEFAULT_SERVER_URL).trim().replace(/\/+$/, ''),
     })
   );
   cachedClient = null;

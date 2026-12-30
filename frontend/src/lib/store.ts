@@ -1591,8 +1591,8 @@ export const storeApi = {
         if (!data.configured) {
           notes.push(
             ch === 'WHATSAPP'
-              ? 'WhatsApp Business credentials not set in Node server/.env (logged as NOT_CONFIGURED — use Wa.me launch for manual send).'
-              : 'SMTP credentials not set in Node server/.env (logged as NOT_CONFIGURED — use Mailto launch for manual send).'
+              ? 'Automated WhatsApp Business delivery is not yet activated — use the direct WhatsApp launch links to send manually.'
+              : 'Automated Email SMTP is not yet activated — use the direct Email launch links to send manually.'
           );
         }
         (data.results || []).forEach((r: { customer_id?: string; name: string; recipient: string; status: string; provider_message_id?: string; error?: string }) => {
@@ -1627,7 +1627,7 @@ export const storeApi = {
             subject: ch === 'EMAIL' ? payload.subject : '',
             message_body: payload.message.replace(/\{\{customer_name\}\}/gi, c.full_name),
             status: 'NOT_CONFIGURED',
-            error_message: `Node backend unreachable at ${cfg.serverUrl}. Start server/ or configure VITE_SERVER_URL.`,
+            error_message: `Automated messaging server offline at ${cfg.serverUrl}. Use direct launch buttons for manual dispatch.`,
             sent_at: new Date().toISOString(),
           });
         });

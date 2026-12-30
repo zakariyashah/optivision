@@ -100,7 +100,7 @@ export function CommunicationsPage() {
         tone: 'info',
         text: res.configured
           ? `AI campaign copy drafted via ${res.provider}.`
-          : 'AI template hook generated draft (add GEMINI_API_KEY in server/.env for custom Gemini copy).',
+          : 'Campaign template drafted. Connect an AI API key on the server for custom copy generation.',
       });
     } finally {
       setAiBusy(false);
