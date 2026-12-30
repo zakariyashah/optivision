@@ -1,217 +1,198 @@
-import { useState } from 'react';
-import { useForm } from 'react-hook-form';
-import { zodResolver } from '@hookform/resolvers/zod';
-import { z } from 'zod';
-import { Glasses, Server } from 'lucide-react';
+import React, { useEffect, useState } from 'react';
+import { ChevronDown, ChevronUp, Glasses, KeyRound, Mail, ShieldCheck } from 'lucide-react';
 import { useAuth } from '../lib/auth';
-import { api, getApiMode, getRemoteApiUrl, setServerConfig, testRemoteHealth, type ApiMode } from '../lib/api';
-import { AlertBanner, Badge, Button, Field, Modal, inputCls } from '../components/ui';
-
-const loginSchema = z.object({
-  email: z.string().email('Enter a valid email address'),
-  password: z.string().min(6, 'Password must be at least 6 characters'),
-});
-
-type LoginValues = z.infer<typeof loginSchema>;
-
-const BROWSER_ROLES = [
-  { role: 'OWNER', email: 'owner@optivision.in', pass: 'OwnerPass!123' },
-  { role: 'MANAGER', email: 'manager@optivision.in', pass: 'Password!123' },
-  { role: 'CASHIER', email: 'cashier@optivision.in', pass: 'Password!123' },
-  { role: 'OPTOMETRIST', email: 'optom@optivision.in', pass: 'Password!123' },
-  { role: 'INVENTORY_MANAGER', email: 'inventory@optivision.in', pass: 'Password!123' },
-];
+import { clearSupabaseConfig, getSupabaseConfig, saveSupabaseConfig } from '../lib/supabase';
+import { storeApi } from '../lib/store';
+import type { AuthorizedUser } from '../types';
+import { AlertBanner, Badge, Button, Card, Field, inputCls, statusTone } from '../components/ui';
 
 export function LoginPage() {
-  const { login } = useAuth();
-  const [error, setError] = useState<string | null>(null);
-  const [mode, setMode] = useState<ApiMode>(getApiMode());
-  const [remoteUrl, setRemoteUrl] = useState(getRemoteApiUrl());
-  const [healthMsg, setHealthMsg] = useState<string | null>(null);
-  const [resetOpen, setResetOpen] = useState(false);
-  const [resetEmail, setResetEmail] = useState('');
-  const [resetMsg, setResetMsg] = useState<string | null>(null);
+  const { signInWithGoogle, signInWithAuthorizedEmail, authError, refreshAuth } = useAuth();
+  const cfg = getSupabaseConfig();
 
-  const {
-    register,
-    handleSubmit,
-    setValue,
-    formState: { errors, isSubmitting },
-  } = useForm<LoginValues>({ resolver: zodResolver(loginSchema) });
+  const [email, setEmail] = useState('');
+  const [users, setUsers] = useState<AuthorizedUser[]>([]);
+  const [showSetup, setShowSetup] = useState(false);
+  const [sbUrl, setSbUrl] = useState(cfg.url);
+  const [sbKey, setSbKey] = useState(cfg.anonKey);
+  const [srvUrl, setSrvUrl] = useState(cfg.serverUrl);
+  const [notice, setNotice] = useState<{ tone: 'info' | 'success' | 'error'; text: string } | null>(null);
 
-  const handleModeChange = (nextMode: ApiMode) => {
-    setMode(nextMode);
-    setServerConfig(nextMode, remoteUrl);
-    setError(null);
-  };
+  useEffect(() => {
+    storeApi.listAuthorizedUsers().then(setUsers).catch(() => setUsers([]));
+  }, []);
 
-  const onSubmit = async (data: LoginValues) => {
-    setError(null);
-    setServerConfig(mode, remoteUrl);
-    try {
-      await login(data.email, data.password);
-    } catch (e) {
-      setError(e instanceof Error ? e.message : 'Unable to sign in');
-    }
-  };
-
-  const submitReset = async (e: React.FormEvent) => {
+  const handleSaveConfig = async (e: React.FormEvent) => {
     e.preventDefault();
-    setResetMsg(null);
-    try {
-      const res = await api.post<{ message: string }>('/auth/forgot-password', { email: resetEmail });
-      setResetMsg(res.message);
-    } catch (err) {
-      setResetMsg(err instanceof Error ? err.message : 'Failed to request reset');
+    if (!sbUrl.trim() || !sbKey.trim()) {
+      setNotice({ tone: 'error', text: 'Provide both Supabase Project URL and Publishable/Anon Key.' });
+      return;
     }
+    saveSupabaseConfig(sbUrl, sbKey, srvUrl);
+    await refreshAuth();
+    setNotice({ tone: 'success', text: 'Supabase connection saved. You can now sign in with Google (Gmail).' });
+  };
+
+  const handleClearConfig = () => {
+    clearSupabaseConfig();
+    setSbUrl('');
+    setSbKey('');
+    setNotice({ tone: 'info', text: 'Saved Supabase override cleared.' });
+  };
+
+  const handleEmailSignIn = async (e: React.FormEvent) => {
+    e.preventDefault();
+    await signInWithAuthorizedEmail(email);
   };
 
   return (
-    <div className="flex min-h-screen items-center justify-center bg-slate-50 px-4 py-8">
-      <div className="w-full max-w-lg rounded-2xl border border-slate-200 bg-white p-7 shadow-sm">
-        <div className="mb-5 flex items-center justify-between">
-          <div className="flex items-center gap-3">
-            <div className="flex h-11 w-11 items-center justify-center rounded-xl bg-slate-900 text-white">
-              <Glasses className="h-6 w-6" />
-            </div>
-            <div>
-              <h1 className="text-xl font-bold text-slate-900">OPTIVISION</h1>
-              <p className="text-xs text-slate-500">Optical Store ERP, POS &amp; Automation</p>
-            </div>
+    <div className="flex min-h-screen items-center justify-center bg-slate-100 p-4">
+      <div className="w-full max-w-md space-y-4">
+        <div className="text-center">
+          <div className="mx-auto mb-3 flex h-12 w-12 items-center justify-center rounded-xl bg-blue-700 text-white shadow-sm">
+            <Glasses className="h-6 w-6" />
           </div>
-          <Badge tone={mode === 'browser' ? 'info' : 'success'}>
-            {mode === 'browser' ? 'Browser Store Mode' : 'FastAPI Server'}
-          </Badge>
+          <h1 className="text-2xl font-bold tracking-tight text-slate-900">OPTIVISION</h1>
+          <p className="mt-1 text-sm text-slate-600">
+            Optical Store POS, Prescriptions, CRM & Automated Push
+          </p>
         </div>
 
-        <AlertBanner kind="error" message={error} onClose={() => setError(null)} />
-
-        <div className="mt-4 rounded-xl border border-slate-200 bg-slate-50 p-3 text-xs">
-          <div className="flex items-center justify-between gap-2">
-            <span className="flex items-center gap-1.5 font-semibold text-slate-700">
-              <Server className="h-3.5 w-3.5" /> Connection Mode
-            </span>
-            <div className="flex gap-1">
-              <button
-                type="button"
-                onClick={() => handleModeChange('browser')}
-                className={`rounded-md px-2.5 py-1 font-medium ${mode === 'browser' ? 'bg-blue-700 text-white' : 'bg-white text-slate-600 border border-slate-200'}`}
-              >
-                Browser Standalone
-              </button>
-              <button
-                type="button"
-                onClick={() => handleModeChange('remote')}
-                className={`rounded-md px-2.5 py-1 font-medium ${mode === 'remote' ? 'bg-blue-700 text-white' : 'bg-white text-slate-600 border border-slate-200'}`}
-              >
-                FastAPI Backend
-              </button>
-            </div>
-          </div>
-          {mode === 'remote' ? (
-            <div className="mt-2 space-y-2">
-              <div className="flex gap-1.5">
-                <input
-                  value={remoteUrl}
-                  onChange={(e) => {
-                    setRemoteUrl(e.target.value);
-                    setServerConfig('remote', e.target.value);
-                  }}
-                  placeholder="https://optivision-api.onrender.com/api"
-                  className={`${inputCls} flex-1 py-1.5 text-xs`}
-                />
-                <Button
-                  type="button"
-                  size="sm"
-                  variant="secondary"
-                  onClick={async () => {
-                    setHealthMsg(null);
-                    setError(null);
-                    try {
-                      const h = await testRemoteHealth(remoteUrl);
-                      setHealthMsg(`Connected to ${h.service} (${h.status}, ${h.timezone})`);
-                    } catch (err) {
-                      setError(err instanceof Error ? err.message : 'Cannot reach FastAPI server (check URL & CORS)');
-                    }
-                  }}
-                >
-                  Test
-                </Button>
-              </div>
-              {healthMsg && <p className="font-medium text-emerald-700">{healthMsg}</p>}
-            </div>
-          ) : (
-            <p className="mt-1.5 text-slate-500">
-              Persisted locally in your browser so all POS, Orders, Rx, Inventory &amp; Reports work immediately on GitHub Pages.
-            </p>
-          )}
-        </div>
-
-        <form onSubmit={handleSubmit(onSubmit)} className="mt-4 space-y-4">
-          <Field label="Work Email" error={errors.email?.message}>
-            <input {...register('email')} type="email" placeholder="owner@optivision.in" className={inputCls} />
-          </Field>
-
-          <Field label="Password" error={errors.password?.message}>
-            <input {...register('password')} type="password" placeholder="••••••••" className={inputCls} />
-          </Field>
-
-          <Button type="submit" disabled={isSubmitting} className="w-full">
-            {isSubmitting ? 'Signing in…' : 'Sign in to OPTIVISION'}
-          </Button>
-        </form>
-
-        {mode === 'browser' && (
-          <div className="mt-5 rounded-xl border border-blue-100 bg-blue-50/60 p-3.5 text-xs">
-            <p className="font-semibold text-blue-950">Quick Fill Role Account (Browser Mode)</p>
-            <p className="mt-0.5 text-blue-800">Click any role below to test role-based permissions &amp; sign in:</p>
-            <div className="mt-2 flex flex-wrap gap-1.5">
-              {BROWSER_ROLES.map((r) => (
-                <button
-                  key={r.role}
-                  type="button"
-                  onClick={() => {
-                    setValue('email', r.email);
-                    setValue('password', r.pass);
-                  }}
-                  className="rounded-md border border-blue-200 bg-white px-2.5 py-1 font-medium text-blue-800 hover:bg-blue-100"
-                >
-                  {r.role.replace('_', ' ')}
-                </button>
-              ))}
-            </div>
-          </div>
+        {(authError || notice) && (
+          <AlertBanner
+            tone={authError ? 'error' : notice?.tone || 'info'}
+            message={authError || notice?.text || ''}
+            onClose={() => setNotice(null)}
+          />
         )}
 
-        <div className="mt-4 flex items-center justify-between text-xs text-slate-500">
-          <button type="button" onClick={() => setResetOpen(true)} className="font-medium text-blue-700 hover:underline">
-            Forgot password?
+        <Card title="Staff Sign In" subtitle="Google Authentication for Admin, Owner & Cashier">
+          <div className="space-y-4">
+            <Button
+              type="button"
+              onClick={signInWithGoogle}
+              className="w-full py-2.5"
+            >
+              <svg className="h-4 w-4" viewBox="0 0 24 24" aria-hidden="true">
+                <path
+                  fill="currentColor"
+                  d="M21.35 11.1h-9.17v2.73h6.51c-.33 3.81-3.5 5.44-6.5 5.44C8.36 19.27 5 16.25 5 12c0-4.1 3.2-7.27 7.2-7.27c3.09 0 4.9 1.97 4.9 1.97L19 4.72S16.56 2 12.1 2C6.42 2 2.03 6.8 2.03 12c0 5.05 4.13 10 10.22 10c5.35 0 9.25-3.67 9.25-9.09c0-1.15-.15-1.81-.15-1.81Z"
+                />
+              </svg>
+              Continue with Google (Gmail)
+            </Button>
+
+            {!cfg.configured && (
+              <p className="rounded-lg border border-amber-200 bg-amber-50 px-3 py-2 text-xs text-amber-800">
+                Supabase Google OAuth is not configured on this browser yet. Connect your Supabase credentials below, or sign in with an authorized Gmail address directly.
+              </p>
+            )}
+
+            <div className="relative py-1">
+              <div className="absolute inset-0 flex items-center">
+                <div className="w-full border-t border-slate-200" />
+              </div>
+              <div className="relative flex justify-center text-xs">
+                <span className="bg-white px-2 text-slate-500">Or authorized Gmail sign-in</span>
+              </div>
+            </div>
+
+            <form onSubmit={handleEmailSignIn} className="space-y-3">
+              <Field label="Authorized Gmail Address" required>
+                <div className="relative">
+                  <Mail className="pointer-events-none absolute left-3 top-2.5 h-4 w-4 text-slate-400" />
+                  <input
+                    type="email"
+                    required
+                    value={email}
+                    onChange={(e) => setEmail(e.target.value)}
+                    placeholder="you@gmail.com"
+                    className={`${inputCls} pl-9`}
+                  />
+                </div>
+              </Field>
+              <Button type="submit" variant="secondary" className="w-full">
+                Sign In with Gmail
+              </Button>
+            </form>
+
+            {users.length > 0 && (
+              <div className="space-y-2 border-t border-slate-100 pt-3">
+                <p className="flex items-center gap-1.5 text-xs font-medium text-slate-500">
+                  <ShieldCheck className="h-3.5 w-3.5 text-blue-700" />
+                  Authorized Staff Accounts
+                </p>
+                <div className="space-y-1.5">
+                  {users.slice(0, 5).map((u) => (
+                    <button
+                      key={u.id}
+                      type="button"
+                      onClick={() => signInWithAuthorizedEmail(u.email)}
+                      className="flex w-full items-center justify-between rounded-lg border border-slate-200 px-3 py-2 text-left text-xs hover:bg-slate-50"
+                    >
+                      <span className="min-w-0 truncate">
+                        <span className="font-semibold text-slate-800">{u.full_name}</span>
+                        <span className="ml-1.5 text-slate-500">({u.email})</span>
+                      </span>
+                      <Badge tone={statusTone(u.role)}>{u.role}</Badge>
+                    </button>
+                  ))}
+                </div>
+              </div>
+            )}
+          </div>
+        </Card>
+
+        <div className="rounded-xl border border-slate-200 bg-white">
+          <button
+            type="button"
+            onClick={() => setShowSetup((v) => !v)}
+            className="flex w-full items-center justify-between px-4 py-3 text-xs font-medium text-slate-700 hover:bg-slate-50"
+          >
+            <span className="flex items-center gap-2">
+              <KeyRound className="h-3.5 w-3.5 text-blue-700" />
+              Supabase & Server Connection ({cfg.configured ? 'Connected' : 'Configure'})
+            </span>
+            {showSetup ? <ChevronUp className="h-4 w-4" /> : <ChevronDown className="h-4 w-4" />}
           </button>
-          <span>IST · INR (₹)</span>
+          {showSetup && (
+            <form onSubmit={handleSaveConfig} className="space-y-3 border-t border-slate-100 p-4">
+              <Field label="Supabase Project URL">
+                <input
+                  value={sbUrl}
+                  onChange={(e) => setSbUrl(e.target.value)}
+                  placeholder="https://xxxxx.supabase.co"
+                  className={inputCls}
+                />
+              </Field>
+              <Field label="Supabase Publishable / Anon Key">
+                <input
+                  value={sbKey}
+                  onChange={(e) => setSbKey(e.target.value)}
+                  placeholder="sb_publishable_... or eyJ..."
+                  className={inputCls}
+                />
+              </Field>
+              <Field label="Node Server URL (for Push & AI API)">
+                <input
+                  value={srvUrl}
+                  onChange={(e) => setSrvUrl(e.target.value)}
+                  placeholder="http://localhost:4000"
+                  className={inputCls}
+                />
+              </Field>
+              <div className="flex gap-2">
+                <Button type="submit" size="sm">
+                  Save Connection
+                </Button>
+                <Button type="button" size="sm" variant="secondary" onClick={handleClearConfig}>
+                  Clear
+                </Button>
+              </div>
+            </form>
+          )}
         </div>
       </div>
-
-      <Modal open={resetOpen} title="Reset Password" onClose={() => setResetOpen(false)} maxWidth="max-w-md">
-        <form onSubmit={submitReset} className="space-y-4">
-          <AlertBanner kind="info" message={resetMsg} />
-          <Field label="Registered Account Email">
-            <input
-              type="email"
-              required
-              value={resetEmail}
-              onChange={(e) => setResetEmail(e.target.value)}
-              placeholder="you@optivision.in"
-              className={inputCls}
-            />
-          </Field>
-          <div className="flex justify-end gap-2">
-            <Button variant="secondary" type="button" onClick={() => setResetOpen(false)}>
-              Close
-            </Button>
-            <Button type="submit">Request Reset</Button>
-          </div>
-        </form>
-      </Modal>
     </div>
   );
 }

@@ -1,154 +1,198 @@
-import React, { createContext, useCallback, useContext, useEffect, useState } from 'react';
-import { api, getApiMode, getToken, setActiveStoreId, setToken } from './api';
-import type { AuthUser, NotificationItem, StoreInfo } from '../types';
+import React, { createContext, useContext, useEffect, useMemo, useState } from 'react';
+import type { AuthorizedUser, UserRole } from '../types';
+import { getSupabase } from './supabase';
+import { storeApi } from './store';
+
+const ROLE_PERMISSIONS: Record<UserRole, string[]> = {
+  ADMIN: [
+    'dashboard:view',
+    'pos:operate',
+    'customers:view',
+    'customers:manage',
+    'prescriptions:view',
+    'prescriptions:manage',
+    'communications:manage',
+    'reports:view',
+    'settings:manage',
+    'users:manage',
+  ],
+  OWNER: [
+    'dashboard:view',
+    'pos:operate',
+    'customers:view',
+    'customers:manage',
+    'prescriptions:view',
+    'prescriptions:manage',
+    'communications:manage',
+    'reports:view',
+    'settings:manage',
+  ],
+  CASHIER: [
+    'dashboard:view',
+    'pos:operate',
+    'customers:view',
+    'customers:manage',
+    'prescriptions:view',
+    'communications:manage',
+  ],
+};
+
+const SESSION_KEY = 'optivision_auth_session_v2';
 
 interface AuthContextValue {
-  user: AuthUser | null;
+  user: AuthorizedUser | null;
   loading: boolean;
-  stores: StoreInfo[];
-  activeStoreId: string;
-  notifications: NotificationItem[];
-  unreadCount: number;
-  hasPermission: (code: string) => boolean;
-  login: (email: string, password: string) => Promise<void>;
+  authError: string | null;
+  hasPermission: (perm: string) => boolean;
+  signInWithGoogle: () => Promise<void>;
+  signInWithAuthorizedEmail: (email: string) => Promise<void>;
   logout: () => Promise<void>;
-  switchStore: (storeId: string) => void;
-  refreshNotifications: () => Promise<void>;
-  markNotificationRead: (id: string) => Promise<void>;
-  markAllNotificationsRead: () => Promise<void>;
+  refreshAuth: () => Promise<void>;
 }
 
 const AuthContext = createContext<AuthContextValue | null>(null);
 
 export function AuthProvider({ children }: { children: React.ReactNode }) {
-  const [user, setUser] = useState<AuthUser | null>(null);
+  const [user, setUser] = useState<AuthorizedUser | null>(null);
   const [loading, setLoading] = useState(true);
-  const [stores, setStores] = useState<StoreInfo[]>([]);
-  const [activeStoreId, setStoreState] = useState<string>('');
-  const [notifications, setNotifications] = useState<NotificationItem[]>([]);
-  const [unreadCount, setUnreadCount] = useState(0);
+  const [authError, setAuthError] = useState<string | null>(null);
 
-  const refreshNotifications = useCallback(async () => {
-    if (!getToken()) return;
-    try {
-      const data = await api.get<{ unread_count: number; items: NotificationItem[] }>('/notifications');
-      setNotifications(data.items);
-      setUnreadCount(data.unread_count);
-    } catch {
-      // ignore transient errors
+  const resolveSupabaseUser = async () => {
+    const sb = getSupabase();
+    if (sb) {
+      const { data: sessionData, error: sessionErr } = await sb.auth.getSession();
+      if (sessionErr) {
+        setAuthError(sessionErr.message);
+        setUser(null);
+        setLoading(false);
+        return;
+      }
+      const sbEmail = sessionData.session?.user?.email;
+      if (sbEmail) {
+        const allowRow = await storeApi.findAuthorizedUserByEmail(sbEmail);
+        if (!allowRow || !allowRow.is_active) {
+          setAuthError(
+            `Google account "${sbEmail}" is not in the authorized OPTIVISION staff allowlist. Ask the Admin to add your Gmail in Settings & Roles.`
+          );
+          await sb.auth.signOut();
+          setUser(null);
+        } else {
+          setAuthError(null);
+          setUser(allowRow);
+        }
+        setLoading(false);
+        return;
+      }
     }
+
+    try {
+      const savedEmail = localStorage.getItem(SESSION_KEY);
+      if (savedEmail) {
+        const match = await storeApi.findAuthorizedUserByEmail(savedEmail);
+        if (match && match.is_active) {
+          setUser(match);
+        } else {
+          localStorage.removeItem(SESSION_KEY);
+          setUser(null);
+        }
+      } else {
+        setUser(null);
+      }
+    } catch {
+      setUser(null);
+    }
+    setLoading(false);
+  };
+
+  useEffect(() => {
+    let active = true;
+    resolveSupabaseUser();
+
+    const sb = getSupabase();
+    const subscription = sb
+      ? sb.auth.onAuthStateChange((_event, _session) => {
+          if (active) resolveSupabaseUser();
+        }).data.subscription
+      : null;
+
+    return () => {
+      active = false;
+      subscription?.unsubscribe();
+    };
   }, []);
 
-  const hydrate = useCallback(async () => {
-    if (!getToken()) {
-      setLoading(false);
+  const signInWithGoogle = async () => {
+    setAuthError(null);
+    const sb = getSupabase();
+    if (!sb) {
+      setAuthError(
+        'Connect your Supabase URL and Publishable/Anon key below first, with Google Provider enabled in Supabase Authentication.'
+      );
       return;
     }
-    try {
-      const me = await api.get<AuthUser>('/auth/me');
-      setUser(me);
-      setStoreState(me.store_id);
-      setActiveStoreId(me.store_id);
-      const stList = await api.get<StoreInfo[]>('/settings/stores');
-      setStores(stList);
-      await refreshNotifications();
-    } catch {
-      setToken(null);
-      setUser(null);
-    } finally {
-      setLoading(false);
-    }
-  }, [refreshNotifications]);
-
-  useEffect(() => {
-    hydrate();
-    const onUnauth = () => {
-      setUser(null);
-      setToken(null);
-    };
-    window.addEventListener('optivision:unauthorized', onUnauth);
-    return () => window.removeEventListener('optivision:unauthorized', onUnauth);
-  }, [hydrate]);
-
-  useEffect(() => {
-    if (!user || getApiMode() !== 'remote') return;
-    const token = getToken();
-    if (!token) return;
-    const es = new EventSource(`${api.baseUrl}/realtime/stream?token=${encodeURIComponent(token)}`);
-    es.addEventListener('update', () => {
-      refreshNotifications();
+    const redirectTo = window.location.origin + window.location.pathname;
+    const { error } = await sb.auth.signInWithOAuth({
+      provider: 'google',
+      options: {
+        redirectTo,
+        queryParams: { prompt: 'select_account' },
+      },
     });
-    return () => es.close();
-  }, [user, refreshNotifications]);
+    if (error) {
+      setAuthError(error.message);
+    }
+  };
 
-  const login = async (email: string, password: string) => {
-    const res = await api.post<{ access_token: string; user: AuthUser }>('/auth/login', { email, password });
-    setToken(res.access_token);
-    setActiveStoreId(res.user.store_id);
-    setStoreState(res.user.store_id);
-    setUser(res.user);
-    const stList = await api.get<StoreInfo[]>('/settings/stores');
-    setStores(stList);
-    await refreshNotifications();
+  const signInWithAuthorizedEmail = async (email: string) => {
+    setAuthError(null);
+    const normalized = email.trim().toLowerCase();
+    if (!normalized) {
+      setAuthError('Enter your authorized Gmail address.');
+      return;
+    }
+    const found = await storeApi.findAuthorizedUserByEmail(normalized);
+    if (!found || !found.is_active) {
+      setAuthError(
+        `Gmail "${normalized}" is not authorized or is deactivated. Contact Admin to grant Admin, Owner, or Cashier access.`
+      );
+      return;
+    }
+    localStorage.setItem(SESSION_KEY, found.email);
+    setUser(found);
   };
 
   const logout = async () => {
-    try {
-      await api.post('/auth/logout');
-    } catch {
-      // ignore
+    localStorage.removeItem(SESSION_KEY);
+    const sb = getSupabase();
+    if (sb) {
+      await sb.auth.signOut().catch(() => undefined);
     }
-    setToken(null);
-    setActiveStoreId(null);
     setUser(null);
+    setAuthError(null);
   };
 
-  const switchStore = (storeId: string) => {
-    setActiveStoreId(storeId);
-    setStoreState(storeId);
-    refreshNotifications();
-  };
-
-  const hasPermission = (code: string) => {
-    if (!user) return false;
-    return user.roles.includes('OWNER') || user.permissions.includes(code);
-  };
-
-  const markNotificationRead = async (id: string) => {
-    await api.post(`/notifications/${id}/read`);
-    await refreshNotifications();
-  };
-
-  const markAllNotificationsRead = async () => {
-    await api.post('/notifications/read-all');
-    await refreshNotifications();
-  };
-
-  return (
-    <AuthContext.Provider
-      value={{
-        user,
-        loading,
-        stores,
-        activeStoreId,
-        notifications,
-        unreadCount,
-        hasPermission,
-        login,
-        logout,
-        switchStore,
-        refreshNotifications,
-        markNotificationRead,
-        markAllNotificationsRead,
-      }}
-    >
-      {children}
-    </AuthContext.Provider>
+  const value = useMemo<AuthContextValue>(
+    () => ({
+      user,
+      loading,
+      authError,
+      hasPermission: (perm: string) => {
+        if (!user) return false;
+        return ROLE_PERMISSIONS[user.role]?.includes(perm) ?? false;
+      },
+      signInWithGoogle,
+      signInWithAuthorizedEmail,
+      logout,
+      refreshAuth: resolveSupabaseUser,
+    }),
+    [user, loading, authError]
   );
+
+  return <AuthContext.Provider value={value}>{children}</AuthContext.Provider>;
 }
 
 export function useAuth(): AuthContextValue {
   const ctx = useContext(AuthContext);
-  if (!ctx) throw new Error('useAuth must be used within AuthProvider');
+  if (!ctx) throw new Error('useAuth must be used inside AuthProvider');
   return ctx;
 }

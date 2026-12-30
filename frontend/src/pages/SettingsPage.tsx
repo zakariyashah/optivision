@@ -1,192 +1,271 @@
-import { useEffect, useState } from 'react';
-import { api, getApiMode, getRemoteApiUrl, setServerConfig, testRemoteHealth, type ApiMode } from '../lib/api';
-import { formatDateTimeIST } from '../lib/format';
-import { AlertBanner, Badge, Button, Card, ConfirmDialog, DataTable, Field, LoadingState, inputCls } from '../components/ui';
+import React, { useEffect, useState } from 'react';
+import { CheckCircle2, KeyRound, Plus, ShieldCheck, Trash2, Wifi } from 'lucide-react';
+import { useAuth } from '../lib/auth';
+import { getSupabaseConfig, saveSupabaseConfig } from '../lib/supabase';
+import { storeApi } from '../lib/store';
+import type { AuthorizedUser, StoreSettings, UserRole } from '../types';
+import { AlertBanner, Badge, Button, Card, ConfirmDialog, DataTable, Field, LoadingState, inputCls, statusTone } from '../components/ui';
 
 export function SettingsPage() {
-  const [store, setStore] = useState<Record<string, string>>({});
-  const [op, setOp] = useState<Record<string, unknown>>({});
-  const [taxes, setTaxes] = useState<Array<{ id: string; code: string; name: string; hsn_sac?: string; gst_rate: string; is_default: boolean }>>([]);
-  const [integ, setInteg] = useState<Record<string, { configured?: boolean; connected?: boolean; engine?: string; note?: string }>>({});
-  const [audits, setAudits] = useState<Array<{ id: string; action: string; entity_type: string; user_name: string; details: string; created_at: string }>>([]);
+  const { hasPermission, refreshAuth } = useAuth();
+  const canManageUsers = hasPermission('users:manage');
+  const cfg = getSupabaseConfig();
+
   const [loading, setLoading] = useState(true);
-  const [msg, setMsg] = useState<string | null>(null);
-  const [err, setErr] = useState<string | null>(null);
+  const [settings, setSettings] = useState<StoreSettings | null>(null);
+  const [users, setUsers] = useState<AuthorizedUser[]>([]);
+  const [alert, setAlert] = useState<{ tone: 'success' | 'error' | 'info'; text: string } | null>(null);
+
+  // Supabase & Node Server connection state
+  const [sbUrl, setSbUrl] = useState(cfg.url);
+  const [sbKey, setSbKey] = useState(cfg.anonKey);
+  const [srvUrl, setSrvUrl] = useState(cfg.serverUrl);
+  const [serverHealth, setServerHealth] = useState<{
+    reachable: boolean;
+    whatsappConfigured?: boolean;
+    emailConfigured?: boolean;
+    aiConfigured?: boolean;
+  } | null>(null);
+
+  // Add Gmail Role form
+  const [newEmail, setNewEmail] = useState('');
+  const [newFullName, setNewFullName] = useState('');
+  const [newRole, setNewRole] = useState<UserRole>('CASHIER');
   const [confirmClear, setConfirmClear] = useState(false);
-  const [connMode, setConnMode] = useState<ApiMode>(getApiMode());
-  const [connUrl, setConnUrl] = useState(getRemoteApiUrl());
 
   const load = async () => {
     setLoading(true);
     try {
-      const [s, i, a] = await Promise.all([
-        api.get<{ store: Record<string, string>; operational: Record<string, unknown>; tax_categories: typeof taxes }>('/settings'),
-        api.get<typeof integ>('/settings/integrations'),
-        api.get<typeof audits>('/settings/audit-logs'),
-      ]);
-      setStore(s.store); setOp(s.operational); setTaxes(s.tax_categories); setInteg(i); setAudits(a);
-    } catch (e) {
-      setErr(e instanceof Error ? e.message : 'Failed to load settings');
+      const [s, u] = await Promise.all([storeApi.getSettings(), storeApi.listAuthorizedUsers()]);
+      setSettings(s);
+      setUsers(u);
     } finally {
       setLoading(false);
     }
   };
 
-  useEffect(() => {
-    load();
-  }, []);
-
-  const saveStore = async (e: React.FormEvent) => {
-    e.preventDefault();
+  const checkServerHealth = async (url = srvUrl) => {
     try {
-      await api.put('/settings', {
-        store_name: store.name,
-        address: store.address,
-        city: store.city,
-        state: store.state,
-        phone: store.phone,
-        email: store.email,
-        gstin: store.gstin,
-        require_qc_before_delivery: op.require_qc_before_delivery,
-        require_full_payment_before_delivery: op.require_full_payment_before_delivery,
+      const resp = await fetch(`${url.replace(/\/+$/, '')}/api/health`);
+      if (!resp.ok) throw new Error('bad status');
+      const data = await resp.json();
+      setServerHealth({
+        reachable: true,
+        whatsappConfigured: data?.integrations?.whatsappConfigured,
+        emailConfigured: data?.integrations?.emailConfigured,
+        aiConfigured: data?.integrations?.aiConfigured,
       });
-      setMsg('Store & operational settings updated.');
-      load();
-    } catch (e) {
-      setErr(e instanceof Error ? e.message : 'Save failed');
+    } catch {
+      setServerHealth({ reachable: false });
     }
   };
 
-  const loadDemo = async () => {
-    await api.post('/settings/demo/load');
-    setMsg('Labelled [DEMO] records loaded.');
+  useEffect(() => {
+    load();
+    checkServerHealth();
+  }, []);
+
+  const handleSaveStore = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!settings) return;
+    try {
+      const updated = await storeApi.updateSettings(settings);
+      setSettings(updated);
+      setAlert({ tone: 'success', text: 'Store settings saved.' });
+    } catch (err) {
+      setAlert({ tone: 'error', text: err instanceof Error ? err.message : 'Unable to save settings' });
+    }
   };
 
-  const clearDemo = async () => {
-    await api.post('/settings/demo/clear');
+  const handleSaveConnections = async (e: React.FormEvent) => {
+    e.preventDefault();
+    saveSupabaseConfig(sbUrl, sbKey, srvUrl);
+    await refreshAuth();
+    await checkServerHealth(srvUrl);
+    setAlert({ tone: 'success', text: 'Supabase & Node server endpoints saved.' });
+  };
+
+  const handleAddUser = async (e: React.FormEvent) => {
+    e.preventDefault();
+    try {
+      await storeApi.upsertAuthorizedUser({
+        email: newEmail,
+        full_name: newFullName,
+        role: newRole,
+        is_active: true,
+      });
+      setNewEmail('');
+      setNewFullName('');
+      setAlert({ tone: 'success', text: 'Authorized Gmail staff account saved.' });
+      await load();
+    } catch (err) {
+      setAlert({ tone: 'error', text: err instanceof Error ? err.message : 'Failed to save user' });
+    }
+  };
+
+  const handleClearData = async () => {
+    await storeApi.clearLocalSampleData();
     setConfirmClear(false);
-    setMsg('All [DEMO] records removed cleanly.');
+    setAlert({ tone: 'info', text: 'Local sample business transactions cleared.' });
   };
 
-  if (loading) return <LoadingState />;
+  if (loading || !settings) return <LoadingState label="Loading store settings…" />;
 
   return (
-    <div className="space-y-5">
+    <div className="space-y-6">
       <div>
-        <h1 className="text-xl font-bold text-slate-900">Settings, Integrations &amp; Security Audit</h1>
-        <p className="text-xs text-slate-500">Store GSTIN &amp; tax slabs · Integration status · Labelled demo data controls · Audit logs</p>
+        <h1 className="text-xl font-bold text-slate-900">Settings, Integrations & Gmail Roles</h1>
+        <p className="text-xs text-slate-500">Store tax profile, Google Auth Gmail allowlist (Admin / Owner / Cashier) & backend status</p>
       </div>
 
-      <AlertBanner kind="error" message={err} onClose={() => setErr(null)} />
-      <AlertBanner kind="success" message={msg} onClose={() => setMsg(null)} />
+      {alert && <AlertBanner tone={alert.tone} message={alert.text} onClose={() => setAlert(null)} />}
 
-      <div className="grid grid-cols-1 gap-5 lg:grid-cols-2">
-        <Card title="Store Profile & Operational Guardrails">
-          <form onSubmit={saveStore} className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-            <Field label="Store Name"><input value={store.name || ''} onChange={(e) => setStore({ ...store, name: e.target.value })} className={inputCls} /></Field>
-            <Field label="GSTIN"><input value={store.gstin || ''} onChange={(e) => setStore({ ...store, gstin: e.target.value })} className={inputCls} /></Field>
-            <Field label="Phone"><input value={store.phone || ''} onChange={(e) => setStore({ ...store, phone: e.target.value })} className={inputCls} /></Field>
-            <Field label="City"><input value={store.city || ''} onChange={(e) => setStore({ ...store, city: e.target.value })} className={inputCls} /></Field>
-            <div className="sm:col-span-2 space-y-2 pt-1 text-xs">
-              <label className="flex items-center gap-2">
-                <input type="checkbox" checked={!!op.require_qc_before_delivery} onChange={(e) => setOp({ ...op, require_qc_before_delivery: e.target.checked })} />
-                Require Quality Check before Order Delivery
-              </label>
-              <label className="flex items-center gap-2">
-                <input type="checkbox" checked={!!op.require_full_payment_before_delivery} onChange={(e) => setOp({ ...op, require_full_payment_before_delivery: e.target.checked })} />
-                Require Full Balance Payment before Order Delivery
-              </label>
+      <div className="grid grid-cols-1 gap-6 lg:grid-cols-2">
+        <Card title="Store Details & GST Settings">
+          <form onSubmit={handleSaveStore} className="space-y-3">
+            <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+              <Field label="Store Name" required>
+                <input required value={settings.store_name} onChange={(e) => setSettings({ ...settings, store_name: e.target.value })} className={inputCls} />
+              </Field>
+              <Field label="GSTIN">
+                <input value={settings.gstin} onChange={(e) => setSettings({ ...settings, gstin: e.target.value })} className={inputCls} />
+              </Field>
+              <Field label="Store Phone">
+                <input value={settings.phone} onChange={(e) => setSettings({ ...settings, phone: e.target.value })} className={inputCls} />
+              </Field>
+              <Field label="Store Email">
+                <input value={settings.email} onChange={(e) => setSettings({ ...settings, email: e.target.value })} className={inputCls} />
+              </Field>
+              <Field label="Invoice Prefix">
+                <input value={settings.invoice_prefix} onChange={(e) => setSettings({ ...settings, invoice_prefix: e.target.value })} className={inputCls} />
+              </Field>
+              <Field label="Loyalty Earn Rate (% of paid)">
+                <input
+                  type="number"
+                  step="0.5"
+                  value={settings.loyalty_earn_rate}
+                  onChange={(e) => setSettings({ ...settings, loyalty_earn_rate: parseFloat(e.target.value) || 0 })}
+                  className={inputCls}
+                />
+              </Field>
             </div>
-            <div className="sm:col-span-2"><Button type="submit">Save Configuration</Button></div>
+            <Field label="Address">
+              <input value={settings.address} onChange={(e) => setSettings({ ...settings, address: e.target.value })} className={inputCls} />
+            </Field>
+            <div className="flex flex-wrap justify-between gap-2 pt-2">
+              <Button type="submit" size="sm">Save Store Settings</Button>
+              <Button type="button" size="sm" variant="secondary" onClick={() => setConfirmClear(true)}>
+                Clear Local Sample Data
+              </Button>
+            </div>
           </form>
         </Card>
 
-        <Card title="Backend API Server & External Integrations">
-          <div className="space-y-2.5 text-xs">
-            <div className="rounded-lg border border-slate-200 bg-slate-50 p-3 space-y-2">
-              <div className="flex items-center justify-between">
-                <span className="font-semibold text-slate-800">Active Mode: {connMode === 'remote' ? 'FastAPI Backend' : 'Browser Local Store'}</span>
-                <div className="flex gap-1">
-                  <Button size="sm" variant={connMode === 'browser' ? 'primary' : 'secondary'} onClick={() => { setConnMode('browser'); setServerConfig('browser'); window.location.reload(); }}>Browser</Button>
-                  <Button size="sm" variant={connMode === 'remote' ? 'primary' : 'secondary'} onClick={() => { setConnMode('remote'); setServerConfig('remote', connUrl); }}>FastAPI</Button>
-                </div>
-              </div>
-              {connMode === 'remote' && (
-                <div className="flex gap-1.5">
-                  <input value={connUrl} onChange={(e) => setConnUrl(e.target.value)} placeholder="https://optivision-api.onrender.com/api" className={`${inputCls} flex-1 py-1 text-xs`} />
-                  <Button
-                    size="sm"
-                    variant="secondary"
-                    onClick={async () => {
-                      setErr(null);
-                      try {
-                        setServerConfig('remote', connUrl);
-                        const h = await testRemoteHealth(connUrl);
-                        setMsg(`FastAPI connected (${h.service}: ${h.status}). Re-login if switching servers.`);
-                        load();
-                      } catch (e) {
-                        setErr(e instanceof Error ? e.message : 'FastAPI connection failed');
-                      }
-                    }}
-                  >
-                    Connect &amp; Test
-                  </Button>
-                </div>
-              )}
+        <Card title="Supabase, Node Push Server & AI Status" action={<KeyRound className="h-4 w-4 text-blue-700" />}>
+          <form onSubmit={handleSaveConnections} className="space-y-3">
+            <Field label="Supabase Project URL">
+              <input value={sbUrl} onChange={(e) => setSbUrl(e.target.value)} placeholder="https://xxxxx.supabase.co" className={inputCls} />
+            </Field>
+            <Field label="Supabase Publishable / Anon Key">
+              <input value={sbKey} onChange={(e) => setSbKey(e.target.value)} placeholder="sb_publishable_... or eyJ..." className={inputCls} />
+            </Field>
+            <Field label="Node Express Backend URL">
+              <input value={srvUrl} onChange={(e) => setSrvUrl(e.target.value)} placeholder="http://localhost:4000" className={inputCls} />
+            </Field>
+            <div className="flex flex-wrap gap-2">
+              <Button type="submit" size="sm">Save & Test Connections</Button>
+              <Button type="button" size="sm" variant="secondary" onClick={() => checkServerHealth()}>
+                <Wifi className="h-3.5 w-3.5" /> Ping Server
+              </Button>
             </div>
-            {Object.entries(integ).map(([key, val]) => {
-              const ok = Boolean(val.connected ?? val.configured);
-              return (
-                <div key={key} className="flex items-center justify-between rounded-lg border border-slate-100 px-3 py-2">
-                  <div>
-                    <span className="font-semibold uppercase text-slate-800">{key.replace(/_/g, ' ')}</span>
-                    {val.note && <p className="text-slate-500">{val.note}</p>}
-                  </div>
-                  <Badge tone={ok ? 'success' : 'warning'}>{ok ? (val.engine || 'Configured') : 'Not Configured'}</Badge>
-                </div>
-              );
-            })}
-            <div className="flex gap-2 border-t border-slate-100 pt-3">
-              <Button size="sm" variant="secondary" onClick={loadDemo}>Load Labelled Demo Data</Button>
-              <Button size="sm" variant="danger" onClick={() => setConfirmClear(true)}>Remove Demo Data</Button>
+          </form>
+
+          <div className="mt-4 grid grid-cols-2 gap-2 border-t border-slate-100 pt-3 text-xs">
+            <div className="flex items-center justify-between rounded-lg bg-slate-50 px-3 py-2">
+              <span>Supabase Auth/DB</span>
+              <Badge tone={cfg.configured ? 'emerald' : 'amber'}>{cfg.configured ? 'CONFIGURED' : 'LOCAL MODE'}</Badge>
+            </div>
+            <div className="flex items-center justify-between rounded-lg bg-slate-50 px-3 py-2">
+              <span>Node Backend</span>
+              <Badge tone={serverHealth?.reachable ? 'emerald' : 'red'}>{serverHealth?.reachable ? 'ONLINE' : 'OFFLINE'}</Badge>
+            </div>
+            <div className="flex items-center justify-between rounded-lg bg-slate-50 px-3 py-2">
+              <span>WhatsApp Cloud API</span>
+              <Badge tone={serverHealth?.whatsappConfigured ? 'emerald' : 'amber'}>{serverHealth?.whatsappConfigured ? 'READY' : 'NOT CONFIGURED'}</Badge>
+            </div>
+            <div className="flex items-center justify-between rounded-lg bg-slate-50 px-3 py-2">
+              <span>SMTP & AI Hook</span>
+              <Badge tone={serverHealth?.emailConfigured || serverHealth?.aiConfigured ? 'emerald' : 'amber'}>
+                {serverHealth?.emailConfigured || serverHealth?.aiConfigured ? 'CONFIGURED' : 'READY FOR KEYS'}
+              </Badge>
             </div>
           </div>
         </Card>
       </div>
 
-      <Card title="Configured GST Tax Categories">
-        <DataTable
-          rows={taxes}
-          columns={[
-            { header: 'Code', render: (t) => t.code },
-            { header: 'Name', render: (t) => t.name },
-            { header: 'HSN/SAC', render: (t) => t.hsn_sac || '—' },
-            { header: 'GST %', render: (t) => `${t.gst_rate}%` },
-            { header: 'Default', render: (t) => (t.is_default ? <Badge tone="info">DEFAULT</Badge> : '—') },
-          ]}
-        />
-      </Card>
+      <Card
+        title="Google Authentication Gmail Allowlist (Admin, Owner & Cashier)"
+        subtitle="Only Gmail accounts listed below can sign in via Google OAuth"
+        action={<ShieldCheck className="h-4 w-4 text-blue-700" />}
+      >
+        {canManageUsers && (
+          <form onSubmit={handleAddUser} className="mb-4 grid grid-cols-1 gap-2 sm:grid-cols-4">
+            <input required type="email" value={newEmail} onChange={(e) => setNewEmail(e.target.value)} placeholder="staff@gmail.com" className={inputCls} />
+            <input required value={newFullName} onChange={(e) => setNewFullName(e.target.value)} placeholder="Full Name" className={inputCls} />
+            <select value={newRole} onChange={(e) => setNewRole(e.target.value as UserRole)} className={inputCls}>
+              <option value="CASHIER">CASHIER</option>
+              <option value="OWNER">OWNER</option>
+              <option value="ADMIN">ADMIN</option>
+            </select>
+            <Button type="submit" size="sm">
+              <Plus className="h-4 w-4" /> Authorize Gmail
+            </Button>
+          </form>
+        )}
 
-      <Card title="Security Audit Logs">
         <DataTable
-          rows={audits}
+          rows={users}
+          emptyTitle="No staff Gmail accounts configured"
           columns={[
-            { header: 'Time', render: (a) => formatDateTimeIST(a.created_at) },
-            { header: 'Action', render: (a) => <Badge tone="info">{a.action}</Badge> },
-            { header: 'Actor', render: (a) => a.user_name },
-            { header: 'Entity', render: (a) => a.entity_type },
-            { header: 'Details', render: (a) => <span className="font-mono text-xs">{a.details}</span> },
+            { key: 'n', header: 'Name', render: (u) => <span className="font-semibold text-slate-900">{u.full_name}</span> },
+            { key: 'e', header: 'Google / Gmail Address', render: (u) => u.email },
+            { key: 'r', header: 'Role', render: (u) => <Badge tone={statusTone(u.role)}>{u.role}</Badge> },
+            {
+              key: 'st',
+              header: 'Access',
+              render: (u) => (
+                <Badge tone={u.is_active ? 'emerald' : 'red'}>
+                  <CheckCircle2 className="mr-1 h-3 w-3" /> {u.is_active ? 'ACTIVE' : 'DISABLED'}
+                </Badge>
+              ),
+            },
+            {
+              key: 'act',
+              header: 'Manage',
+              render: (u) =>
+                canManageUsers && u.role !== 'ADMIN' ? (
+                  <button
+                    onClick={() => storeApi.removeAuthorizedUser(u.id).then(load)}
+                    className="rounded p-1 text-red-600 hover:bg-red-50"
+                    title="Revoke access"
+                  >
+                    <Trash2 className="h-4 w-4" />
+                  </button>
+                ) : (
+                  <span className="text-xs text-slate-400">Protected</span>
+                ),
+            },
           ]}
         />
       </Card>
 
       <ConfirmDialog
         open={confirmClear}
-        title="Remove All Demo Data"
-        message="This removes only clearly labelled [DEMO] records and keeps all real store transactions intact."
-        confirmLabel="Clear Demo Data"
-        onConfirm={clearDemo}
+        title="Clear Local Sample Records?"
+        message="Removes pre-loaded sample customers, prescriptions, invoices, and logs from this browser while keeping your authorized staff Gmail allowlist and store settings intact."
+        confirmLabel="Clear Sample Data"
         onCancel={() => setConfirmClear(false)}
+        onConfirm={handleClearData}
       />
     </div>
   );

@@ -1,32 +1,42 @@
 import { describe, expect, it } from 'vitest';
-import { fireEvent, render, screen } from '@testing-library/react';
+import { fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { MemoryRouter } from 'react-router-dom';
 import { formatDateIST, formatINR } from '../lib/format';
 import { DataTable } from '../components/ui';
 import { LoginPage } from '../pages/LoginPage';
 import { AuthProvider } from '../lib/auth';
-import { generateLocalDownloadBlob, handleLocalRequest } from '../lib/localEngine';
+import { AppShell } from '../components/layout/AppShell';
+import { calcLineTotals, storeApi } from '../lib/store';
+import { buildSimplePdfBytes } from '../lib/pdfClient';
 
-describe('OPTIVISION Frontend Core & Browser Store Engine', () => {
+describe('OPTIVISION Frontend Core & Business Workflows', () => {
   it('formats INR currency and DD/MM/YYYY IST dates correctly', () => {
     expect(formatINR('12500.5')).toContain('12,500.50');
     expect(formatINR('12500.5')).toContain('₹');
     expect(formatDateIST('2026-12-30T10:00:00Z')).toBe('30/12/2026');
   });
 
-  it('renders empty state and pagination in reusable DataTable', () => {
-    render(<DataTable rows={[]} columns={[{ header: 'Name', render: (r: { name: string }) => r.name }]} emptyTitle="Empty Catalog" emptyDescription="Nothing here" />);
-    expect(screen.getByText('Empty Catalog')).toBeInTheDocument();
+  it('renders empty state and data rows in reusable DataTable', () => {
+    render(
+      <DataTable
+        rows={[]}
+        columns={[{ key: 'n', header: 'Name', render: (r: { name: string }) => r.name }]}
+        emptyTitle="Empty Directory"
+      />
+    );
+    expect(screen.getByText('Empty Directory')).toBeInTheDocument();
 
-    const rows = Array.from({ length: 15 }, (_, i) => ({ name: `Item ${i + 1}` }));
-    render(<DataTable rows={rows} pageSize={10} columns={[{ header: 'Name', render: (r) => r.name }]} />);
-    expect(screen.getByText('Item 1')).toBeInTheDocument();
-    expect(screen.queryByText('Item 12')).not.toBeInTheDocument();
-    fireEvent.click(screen.getByText(/Next/i));
-    expect(screen.getByText('Item 12')).toBeInTheDocument();
+    render(
+      <DataTable
+        rows={[{ name: 'Row Alpha' }]}
+        columns={[{ key: 'n', header: 'Name', render: (r) => r.name }]}
+      />
+    );
+    expect(screen.getByText('Row Alpha')).toBeInTheDocument();
   });
 
-  it('validates LoginPage email and password fields', async () => {
+  it('renders Google OAuth login and validates unauthorized Gmail attempts', async () => {
+    localStorage.clear();
     render(
       <MemoryRouter>
         <AuthProvider>
@@ -34,33 +44,83 @@ describe('OPTIVISION Frontend Core & Browser Store Engine', () => {
         </AuthProvider>
       </MemoryRouter>
     );
-    fireEvent.click(screen.getByRole('button', { name: /Sign in to OPTIVISION/i }));
-    expect(await screen.findByText(/Enter a valid email address/i)).toBeInTheDocument();
-    expect(await screen.findByText(/Password must be at least 6 characters/i)).toBeInTheDocument();
+
+    expect(await screen.findByRole('button', { name: /Continue with Google/i })).toBeInTheDocument();
+
+    const input = screen.getByPlaceholderText('you@gmail.com');
+    fireEvent.change(input, { target: { value: 'unknown.user@gmail.com' } });
+    fireEvent.click(screen.getByRole('button', { name: /^Sign In with Gmail$/i }));
+
+    expect(await screen.findByText(/not authorized or is deactivated/i)).toBeInTheDocument();
   });
 
-  it('executes full login, customer, billing, dashboard & PDF in browser-local engine', async () => {
+  it('displays only the 9 active navigation sections for Admin and hides removed modules', async () => {
     localStorage.clear();
-    const loginRes = await handleLocalRequest<{ access_token: string }>('/auth/login', 'POST', {
-      email: 'owner@optivision.in',
-      password: 'OwnerPass!123',
-    });
-    localStorage.setItem('optivision_token', loginRes.access_token);
+    localStorage.setItem('optivision_auth_session_v2', 'therockkey4@gmail.com');
+    render(
+      <MemoryRouter>
+        <AuthProvider>
+          <AppShell />
+        </AuthProvider>
+      </MemoryRouter>
+    );
 
-    const cust = await handleLocalRequest<{ id: string }>('/customers', 'POST', {
-      full_name: 'Karan Browser Test',
-      mobile: '9855556666',
+    await waitFor(() => {
+      expect(screen.getByText('OPTIVISION')).toBeInTheDocument();
     });
-    const inv = await handleLocalRequest<{ id: string; grand_total: string }>('/invoices', 'POST', {
+
+    expect(screen.getByText('POS & Billing')).toBeInTheDocument();
+    expect(screen.getByText('Customers (CRM)')).toBeInTheDocument();
+    expect(screen.getByText('WhatsApp & Email Push')).toBeInTheDocument();
+    expect(screen.getByText('Settings & Roles')).toBeInTheDocument();
+
+    expect(screen.queryByText(/Optical Orders/i)).not.toBeInTheDocument();
+    expect(screen.queryByText(/Products & Stock/i)).not.toBeInTheDocument();
+    expect(screen.queryByText(/Purchases & Suppliers/i)).not.toBeInTheDocument();
+    expect(screen.queryByText(/Finance & Cashbook/i)).not.toBeInTheDocument();
+    expect(screen.queryByText(/Staff & Attendance/i)).not.toBeInTheDocument();
+    expect(screen.queryByText(/Automations & Backups/i)).not.toBeInTheDocument();
+  });
+
+  it('calculates GST, persists CRM + Rx + POS Invoice + Credit Note & builds PDF', async () => {
+    localStorage.clear();
+    const line = calcLineTotals(1, 1000, 0, 12, 'INTRA_STATE');
+    expect(line.cgst).toBe('60.00');
+    expect(line.sgst).toBe('60.00');
+    expect(line.lineTotal).toBe('1120.00');
+
+    const cust = await storeApi.createCustomer({
+      full_name: 'Karan Optical Test',
+      mobile: '9855556666',
+      email: 'karan.test@gmail.com',
+      group_tag: 'VIP',
+    });
+
+    const rx = await storeApi.createPrescription({
+      customer_id: cust.id,
+      prescribing_professional: 'Dr. Iyer',
+      examination_date: '2026-12-30',
+      prescription_date: '2026-12-30',
+      od_sph: '-2.00',
+      od_axis: 90,
+      os_sph: '-1.75',
+      os_axis: 85,
+    });
+    expect(rx.current_version).toBe(1);
+
+    const inv = await storeApi.createInvoice({
       customer_id: cust.id,
       supply_type: 'INTRA_STATE',
-      items: [{ description: 'Custom Frame', quantity: 1, unit_price: '1000.00', tax_rate: '12.00' }],
-      payments: [{ payment_method: 'UPI', amount: '1120.00' }],
+      items: [{ description: 'Frame + ARC Lens', hsn_sac: '9003', quantity: 1, unit_price: 1000, discount_amount: 0, gst_rate: 12 }],
+      payments: [{ payment_method: 'UPI', amount: 1120 }],
     });
     expect(inv.grand_total).toBe('1120.00');
+    expect(inv.payment_status).toBe('PAID');
 
-    const pdf = generateLocalDownloadBlob(`/invoices/${inv.id}/pdf`);
-    expect(pdf.blob.type).toBe('application/pdf');
-    expect(pdf.blob.size).toBeGreaterThan(200);
+    const cn = await storeApi.cancelInvoice(inv.id, 'Customer exchange');
+    expect(cn.invoice_number).toBe(inv.invoice_number);
+
+    const pdfBytes = buildSimplePdfBytes('TEST INVOICE', [`Total: Rs.${inv.grand_total}`], false);
+    expect(pdfBytes.length).toBeGreaterThan(200);
   });
 });

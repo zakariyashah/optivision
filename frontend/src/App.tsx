@@ -6,18 +6,12 @@ import { LoadingState } from './components/ui';
 import { LoginPage } from './pages/LoginPage';
 import { DashboardPage } from './pages/DashboardPage';
 import { PosPage } from './pages/PosPage';
-import { OrdersPage } from './pages/OrdersPage';
 import { CustomersPage } from './pages/CustomersPage';
 import { CustomerDetailPage } from './pages/CustomerDetailPage';
 import { PrescriptionsPage } from './pages/PrescriptionsPage';
-import { InventoryPage } from './pages/InventoryPage';
-import { PurchasesPage } from './pages/PurchasesPage';
 import { InvoicesPage } from './pages/InvoicesPage';
-import { FinancePage } from './pages/FinancePage';
-import { StaffPage } from './pages/StaffPage';
 import { LoyaltyPage } from './pages/LoyaltyPage';
 import { CommunicationsPage } from './pages/CommunicationsPage';
-import { AutomationsPage } from './pages/AutomationsPage';
 import { ReportsPage } from './pages/ReportsPage';
 import { SettingsPage } from './pages/SettingsPage';
 
@@ -52,18 +46,12 @@ export function AppRoutes() {
       >
         <Route index element={<GuardedRoute perm="dashboard:view"><DashboardPage /></GuardedRoute>} />
         <Route path="pos" element={<GuardedRoute perm="pos:operate"><PosPage /></GuardedRoute>} />
-        <Route path="orders" element={<GuardedRoute perm="orders:view"><OrdersPage /></GuardedRoute>} />
         <Route path="customers" element={<GuardedRoute perm="customers:view"><CustomersPage /></GuardedRoute>} />
         <Route path="customers/:id" element={<GuardedRoute perm="customers:view"><CustomerDetailPage /></GuardedRoute>} />
         <Route path="prescriptions" element={<GuardedRoute perm="prescriptions:view"><PrescriptionsPage /></GuardedRoute>} />
-        <Route path="inventory" element={<GuardedRoute perm="inventory:view"><InventoryPage /></GuardedRoute>} />
-        <Route path="purchases" element={<GuardedRoute perm="purchases:manage"><PurchasesPage /></GuardedRoute>} />
         <Route path="invoices" element={<GuardedRoute perm="pos:operate"><InvoicesPage /></GuardedRoute>} />
-        <Route path="finance" element={<GuardedRoute perm="finance:view"><FinancePage /></GuardedRoute>} />
-        <Route path="staff" element={<GuardedRoute perm="staff:manage"><StaffPage /></GuardedRoute>} />
         <Route path="loyalty" element={<GuardedRoute perm="customers:view"><LoyaltyPage /></GuardedRoute>} />
         <Route path="communications" element={<GuardedRoute perm="communications:manage"><CommunicationsPage /></GuardedRoute>} />
-        <Route path="automations" element={<GuardedRoute perm="automations:manage"><AutomationsPage /></GuardedRoute>} />
         <Route path="reports" element={<GuardedRoute perm="reports:view"><ReportsPage /></GuardedRoute>} />
         <Route path="settings" element={<GuardedRoute perm="settings:manage"><SettingsPage /></GuardedRoute>} />
       </Route>

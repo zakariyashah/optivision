@@ -1,30 +1,32 @@
-import { useEffect, useState } from 'react';
-import { Plus } from 'lucide-react';
-import { api } from '../lib/api';
+import React, { useEffect, useState } from 'react';
+import { Link } from 'react-router-dom';
+import { Award, MessageSquare, Plus, Tag } from 'lucide-react';
+import { round2, storeApi } from '../lib/store';
+import { formatINR } from '../lib/format';
+import type { Coupon, Customer } from '../types';
 import { AlertBanner, Badge, Button, Card, DataTable, Field, LoadingState, Modal, inputCls, statusTone } from '../components/ui';
 
 export function LoyaltyPage() {
-  const [coupons, setCoupons] = useState<Array<{ id: string; code: string; discount_type: string; discount_value: string; min_order_amount: string; times_used: number; is_active: boolean }>>([]);
-  const [campaigns, setCampaigns] = useState<Array<{ id: string; name: string; segment_filter: string; status: string; target_count: number; sent_count: number; failed_count: number }>>([]);
   const [loading, setLoading] = useState(true);
-  const [error, setError] = useState<string | null>(null);
-  const [success, setSuccess] = useState<string | null>(null);
+  const [customers, setCustomers] = useState<Customer[]>([]);
+  const [coupons, setCoupons] = useState<Coupon[]>([]);
+  const [alert, setAlert] = useState<{ tone: 'success' | 'error'; text: string } | null>(null);
 
-  const [cpOpen, setCpOpen] = useState(false);
-  const [campOpen, setCampOpen] = useState(false);
-  const [cpForm, setCpForm] = useState({ code: '', description: '', discount_type: 'PERCENT', discount_value: '10', min_order_amount: '1000' });
-  const [campForm, setCampForm] = useState({ name: '', segment_filter: 'ALL', message_body: 'Hello {{customer_name}}, visit {{store_name}} for our seasonal eyewear privilege!' });
+  const [couponModal, setCouponModal] = useState(false);
+  const [code, setCode] = useState('');
+  const [discountType, setDiscountType] = useState<'PERCENT' | 'FLAT'>('PERCENT');
+  const [discountValue, setDiscountValue] = useState('10');
+  const [minOrder, setMinOrder] = useState('1500');
+
+  const [redeemCust, setRedeemCust] = useState<Customer | null>(null);
+  const [redeemPts, setRedeemPts] = useState('50');
 
   const load = async () => {
     setLoading(true);
     try {
-      const [c, cp] = await Promise.all([
-        api.get<typeof coupons>('/customers/coupons'),
-        api.get<typeof campaigns>('/customers/campaigns'),
-      ]);
-      setCoupons(c); setCampaigns(cp);
-    } catch (e) {
-      setError(e instanceof Error ? e.message : 'Failed to load loyalty & campaigns');
+      const [c, cpns] = await Promise.all([storeApi.listCustomers(), storeApi.listCoupons()]);
+      setCustomers(c);
+      setCoupons(cpns);
     } finally {
       setLoading(false);
     }
@@ -34,98 +36,155 @@ export function LoyaltyPage() {
     load();
   }, []);
 
-  const createCoupon = async (e: React.FormEvent) => {
+  const handleCreateCoupon = async (e: React.FormEvent) => {
     e.preventDefault();
     try {
-      await api.post('/customers/coupons', cpForm);
-      setCpOpen(false);
-      setSuccess('Discount coupon created.');
-      load();
+      await storeApi.createCoupon({
+        code,
+        discount_type: discountType,
+        discount_value: parseFloat(discountValue),
+        min_order_amount: parseFloat(minOrder) || 0,
+      });
+      setCouponModal(false);
+      setCode('');
+      setAlert({ tone: 'success', text: 'Discount coupon created.' });
+      await load();
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Failed');
+      setAlert({ tone: 'error', text: err instanceof Error ? err.message : 'Unable to create coupon' });
     }
   };
 
-  const launchCampaign = async (e: React.FormEvent) => {
+  const handleRedeem = async (e: React.FormEvent) => {
     e.preventDefault();
-    try {
-      const res = await api.post<{ target_count: number; sent_count: number }>('/customers/campaigns', campForm);
-      setCampOpen(false);
-      setSuccess(`Campaign processed for ${res.target_count} customers (Sent: ${res.sent_count}).`);
-      load();
-    } catch (err) {
-      setError(err instanceof Error ? err.message : 'Failed');
+    if (!redeemCust) return;
+    const ptsToDeduct = parseFloat(redeemPts);
+    const current = parseFloat(redeemCust.loyalty_points || '0');
+    if (ptsToDeduct <= 0 || ptsToDeduct > current) {
+      setAlert({ tone: 'error', text: 'Redemption points must be between 1 and current balance.' });
+      return;
     }
+    const nextPts = current - ptsToDeduct;
+    await storeApi.updateCustomer(redeemCust.id, {
+      loyalty_points: round2(nextPts),
+      loyalty_tier: nextPts >= 300 ? 'GOLD' : 'SILVER',
+    });
+    setRedeemCust(null);
+    setAlert({ tone: 'success', text: `Redeemed ${ptsToDeduct} loyalty points for ${redeemCust.full_name}.` });
+    await load();
   };
 
-  if (loading) return <LoadingState />;
+  if (loading) return <LoadingState label="Loading loyalty & coupons…" />;
 
   return (
-    <div className="space-y-5">
+    <div className="space-y-6">
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div>
-          <h1 className="text-xl font-bold text-slate-900">Loyalty, Coupons &amp; Campaigns</h1>
-          <p className="text-xs text-slate-500">Points earn/redeem rules · Discount coupons · Consent-gated WhatsApp campaigns</p>
+          <h1 className="text-xl font-bold text-slate-900">Loyalty & Campaigns</h1>
+          <p className="text-xs text-slate-500">Customer reward points, membership tiers, referrals & POS discount coupons</p>
         </div>
         <div className="flex gap-2">
-          <Button variant="secondary" onClick={() => setCpOpen(true)}><Plus className="h-4 w-4" /> New Coupon</Button>
-          <Button onClick={() => setCampOpen(true)}><Plus className="h-4 w-4" /> New Campaign</Button>
+          <Link to="/communications?group=VIP">
+            <Button size="sm" variant="secondary">
+              <MessageSquare className="h-4 w-4" /> Push VIP Campaign
+            </Button>
+          </Link>
+          <Button size="sm" onClick={() => setCouponModal(true)}>
+            <Plus className="h-4 w-4" /> New Coupon
+          </Button>
         </div>
       </div>
 
-      <AlertBanner kind="error" message={error} onClose={() => setError(null)} />
-      <AlertBanner kind="success" message={success} onClose={() => setSuccess(null)} />
+      {alert && <AlertBanner tone={alert.tone} message={alert.text} onClose={() => setAlert(null)} />}
 
-      <div className="grid grid-cols-1 gap-5 lg:grid-cols-2">
-        <Card title="Discount Coupons">
+      <div className="grid grid-cols-1 gap-6 lg:grid-cols-2">
+        <Card title="Active POS Discount Coupons" action={<Tag className="h-4 w-4 text-blue-700" />}>
           <DataTable
             rows={coupons}
+            emptyTitle="No coupons created yet"
             columns={[
-              { header: 'Code', render: (c) => <span className="font-bold">{c.code}</span> },
-              { header: 'Value', render: (c) => c.discount_type === 'PERCENT' ? `${c.discount_value}%` : `₹${c.discount_value}` },
-              { header: 'Min Order', render: (c) => `₹${c.min_order_amount}` },
-              { header: 'Used', render: (c) => c.times_used },
+              { key: 'c', header: 'Code', render: (c) => <code className="rounded bg-blue-50 px-2 py-0.5 font-semibold text-blue-800">{c.code}</code> },
+              {
+                key: 'v',
+                header: 'Discount',
+                render: (c) => (c.discount_type === 'PERCENT' ? `${c.discount_value}%` : formatINR(c.discount_value)),
+              },
+              { key: 'm', header: 'Min Order', render: (c) => formatINR(c.min_order_amount) },
+              { key: 'u', header: 'Uses', render: (c) => c.usage_count },
+              {
+                key: 's',
+                header: 'Status',
+                render: (c) => (
+                  <button
+                    onClick={() => storeApi.toggleCoupon(c.id, !c.is_active).then(load)}
+                    className="cursor-pointer"
+                  >
+                    <Badge tone={c.is_active ? 'emerald' : 'slate'}>{c.is_active ? 'ACTIVE' : 'PAUSED'}</Badge>
+                  </button>
+                ),
+              },
             ]}
           />
         </Card>
 
-        <Card title="Marketing Campaigns">
+        <Card title="Customer Loyalty & Referrals" action={<Award className="h-4 w-4 text-amber-600" />}>
           <DataTable
-            rows={campaigns}
+            rows={customers}
+            emptyTitle="No loyalty accounts"
             columns={[
-              { header: 'Campaign', render: (c) => c.name },
-              { header: 'Segment', render: (c) => <Badge tone="info">{c.segment_filter}</Badge> },
-              { header: 'Delivery', render: (c) => `Targets: ${c.target_count} · Sent: ${c.sent_count}` },
-              { header: 'Status', render: (c) => <Badge tone={statusTone(c.status)}>{c.status}</Badge> },
+              { key: 'n', header: 'Customer', render: (c) => <Link to={`/customers/${c.id}`} className="font-semibold text-blue-700 hover:underline">{c.full_name}</Link> },
+              { key: 't', header: 'Tier', render: (c) => <Badge tone={statusTone(c.loyalty_tier)}>{c.loyalty_tier}</Badge> },
+              { key: 'p', header: 'Points', align: 'right', render: (c) => <span className="font-semibold">{c.loyalty_points}</span> },
+              { key: 'r', header: 'Referral', render: (c) => <code className="text-xs">{c.referral_code}</code> },
+              {
+                key: 'a',
+                header: 'Redeem',
+                render: (c) => (
+                  <Button size="sm" variant="secondary" disabled={parseFloat(c.loyalty_points) <= 0} onClick={() => setRedeemCust(c)}>
+                    Redeem
+                  </Button>
+                ),
+              },
             ]}
           />
         </Card>
       </div>
 
-      <Modal open={cpOpen} title="Create Discount Coupon" onClose={() => setCpOpen(false)} maxWidth="max-w-md">
-        <form onSubmit={createCoupon} className="space-y-3">
-          <Field label="Coupon Code *"><input required value={cpForm.code} onChange={(e) => setCpForm({ ...cpForm, code: e.target.value.toUpperCase() })} className={inputCls} /></Field>
-          <Field label="Discount Type">
-            <select value={cpForm.discount_type} onChange={(e) => setCpForm({ ...cpForm, discount_type: e.target.value })} className={inputCls}>
-              <option value="PERCENT">Percentage (%)</option><option value="FLAT">Flat INR (₹)</option>
-            </select>
+      <Modal open={couponModal} onClose={() => setCouponModal(false)} title="Create Loyalty Coupon">
+        <form onSubmit={handleCreateCoupon} className="space-y-3">
+          <Field label="Coupon Code" required>
+            <input required value={code} onChange={(e) => setCode(e.target.value)} placeholder="FESTIVE15" className={inputCls} />
           </Field>
-          <Field label="Discount Value *"><input type="number" required value={cpForm.discount_value} onChange={(e) => setCpForm({ ...cpForm, discount_value: e.target.value })} className={inputCls} /></Field>
-          <Field label="Min Order Amount (₹)"><input type="number" value={cpForm.min_order_amount} onChange={(e) => setCpForm({ ...cpForm, min_order_amount: e.target.value })} className={inputCls} /></Field>
-          <Button type="submit" className="w-full">Save Coupon</Button>
+          <div className="grid grid-cols-2 gap-3">
+            <Field label="Discount Type">
+              <select value={discountType} onChange={(e) => setDiscountType(e.target.value as 'PERCENT' | 'FLAT')} className={inputCls}>
+                <option value="PERCENT">Percentage (%)</option>
+                <option value="FLAT">Flat Amount (₹)</option>
+              </select>
+            </Field>
+            <Field label="Discount Value" required>
+              <input type="number" required value={discountValue} onChange={(e) => setDiscountValue(e.target.value)} className={inputCls} />
+            </Field>
+          </div>
+          <Field label="Minimum Order Amount (₹)">
+            <input type="number" value={minOrder} onChange={(e) => setMinOrder(e.target.value)} className={inputCls} />
+          </Field>
+          <div className="flex justify-end gap-2 pt-2">
+            <Button type="button" variant="secondary" onClick={() => setCouponModal(false)}>Cancel</Button>
+            <Button type="submit">Create Coupon</Button>
+          </div>
         </form>
       </Modal>
 
-      <Modal open={campOpen} title="Launch Segmented Campaign" onClose={() => setCampOpen(false)} maxWidth="max-w-md">
-        <form onSubmit={launchCampaign} className="space-y-3">
-          <Field label="Campaign Name *"><input required value={campForm.name} onChange={(e) => setCampForm({ ...campForm, name: e.target.value })} className={inputCls} /></Field>
-          <Field label="Customer Segment">
-            <select value={campForm.segment_filter} onChange={(e) => setCampForm({ ...campForm, segment_filter: e.target.value })} className={inputCls}>
-              <option value="ALL">All Customers</option><option value="VIP">VIP</option><option value="REGULAR">Regular</option><option value="CORPORATE">Corporate</option>
-            </select>
+      <Modal open={Boolean(redeemCust)} onClose={() => setRedeemCust(null)} title={`Redeem Points — ${redeemCust?.full_name || ''}`}>
+        <form onSubmit={handleRedeem} className="space-y-3">
+          <p className="text-xs text-slate-600">Current Balance: <strong>{redeemCust?.loyalty_points} pts</strong></p>
+          <Field label="Points to Redeem" required>
+            <input type="number" required value={redeemPts} onChange={(e) => setRedeemPts(e.target.value)} className={inputCls} />
           </Field>
-          <Field label="Message Body *"><textarea rows={3} required value={campForm.message_body} onChange={(e) => setCampForm({ ...campForm, message_body: e.target.value })} className={inputCls} /></Field>
-          <Button type="submit" className="w-full">Send / Log Campaign</Button>
+          <div className="flex justify-end gap-2 pt-2">
+            <Button type="button" variant="secondary" onClick={() => setRedeemCust(null)}>Cancel</Button>
+            <Button type="submit">Confirm Redemption</Button>
+          </div>
         </form>
       </Modal>
     </div>

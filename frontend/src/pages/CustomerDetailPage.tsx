@@ -1,49 +1,51 @@
-import { useEffect, useState } from 'react';
-import { useNavigate, useParams } from 'react-router-dom';
-import { Download, Trash2, UserPlus } from 'lucide-react';
-import { api } from '../lib/api';
+import React, { useEffect, useState } from 'react';
+import { Link, useParams } from 'react-router-dom';
+import { ArrowLeft, Mail, MessageSquare, Sparkles } from 'lucide-react';
+import { CUSTOMER_GROUPS, storeApi } from '../lib/store';
 import { formatDateIST, formatDateTimeIST, formatINR } from '../lib/format';
-import { AlertBanner, Badge, Button, Card, ConfirmDialog, Field, LoadingState, Modal, inputCls, statusTone } from '../components/ui';
-
-interface CustomerProfile {
-  id: string;
-  customer_code: string;
-  full_name: string;
-  mobile: string;
-  email?: string | null;
-  city?: string | null;
-  category: string;
-  referral_code: string;
-  loyalty_points: string;
-  loyalty_tier: string;
-  whatsapp_opt_in: boolean;
-  family_members: Array<{ id: string; full_name: string; relationship_type: string; mobile?: string }>;
-  orders: Array<{ id: string; order_number: string; order_type: string; status: string; total_amount: string; balance_due: string; order_date: string }>;
-  invoices: Array<{ id: string; invoice_number: string; grand_total: string; outstanding_amount: string; payment_status: string; invoice_date: string }>;
-  payments: Array<{ id: string; receipt_number: string; amount: string; payment_method: string; paid_at: string }>;
-  prescriptions: Array<{ id: string; prescription_code: string; current_version: number; prescribing_professional: string; prescription_date: string }>;
-  followups: Array<{ id: string; followup_type: string; due_date: string; status: string; notes?: string }>;
-  communications: Array<{ id: string; channel: string; delivery_status: string; rendered_message: string; created_at: string }>;
-}
+import type {
+  CommunicationLog,
+  Customer,
+  CustomerFamilyMember,
+  CustomerFollowup,
+  Invoice,
+  Payment,
+  Prescription,
+} from '../types';
+import { AlertBanner, Badge, Button, Card, DataTable, Field, LoadingState, inputCls, statusTone } from '../components/ui';
 
 export function CustomerDetailPage() {
   const { id } = useParams<{ id: string }>();
-  const navigate = useNavigate();
-  const [profile, setProfile] = useState<CustomerProfile | null>(null);
   const [loading, setLoading] = useState(true);
-  const [error, setError] = useState<string | null>(null);
-  const [famOpen, setFamOpen] = useState(false);
+  const [profile, setProfile] = useState<{
+    customer: Customer;
+    familyMembers: CustomerFamilyMember[];
+    followups: CustomerFollowup[];
+    prescriptions: Prescription[];
+    invoices: Invoice[];
+    payments: Payment[];
+    communications: CommunicationLog[];
+  } | null>(null);
+  const [alert, setAlert] = useState<{ tone: 'success' | 'error' | 'info'; text: string } | null>(null);
+
   const [famName, setFamName] = useState('');
   const [famRel, setFamRel] = useState('Spouse');
-  const [confirmDel, setConfirmDel] = useState(false);
+  const [fuType, setFuType] = useState('Annual Eye Checkup');
+  const [fuDate, setFuDate] = useState(new Date().toISOString().slice(0, 10));
+  const [fuNotes, setFuNotes] = useState('');
+
+  const [aiPrompt, setAiPrompt] = useState('Invite for annual eye checkup and 10% loyalty frame upgrade');
+  const [aiDraft, setAiDraft] = useState('');
+  const [aiInfo, setAiInfo] = useState('');
 
   const load = async () => {
     if (!id) return;
     setLoading(true);
     try {
-      setProfile(await api.get<CustomerProfile>(`/customers/${id}`));
-    } catch (e) {
-      setError(e instanceof Error ? e.message : 'Failed to load profile');
+      const data = await storeApi.getCustomerProfile(id);
+      setProfile(data);
+    } catch (err) {
+      setAlert({ tone: 'error', text: err instanceof Error ? err.message : 'Customer not found' });
     } finally {
       setLoading(false);
     }
@@ -53,170 +55,210 @@ export function CustomerDetailPage() {
     load();
   }, [id]);
 
-  const addFamily = async (e: React.FormEvent) => {
+  if (loading) return <LoadingState label="Loading customer 360° profile…" />;
+  if (!profile) return <AlertBanner tone="error" message="Customer record not found." />;
+
+  const { customer } = profile;
+
+  const handleGroupChange = async (newGroup: string) => {
+    await storeApi.updateCustomer(customer.id, { group_tag: newGroup });
+    setAlert({ tone: 'success', text: `Moved ${customer.full_name} to group "${newGroup}".` });
+    await load();
+  };
+
+  const handleAddFamily = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!id) return;
-    await api.post(`/customers/${id}/family`, { full_name: famName, relationship_type: famRel });
+    if (!famName.trim()) return;
+    await storeApi.addFamilyMember(customer.id, famName, famRel);
     setFamName('');
-    setFamOpen(false);
-    load();
+    await load();
   };
 
-  const exportDpdp = async () => {
-    if (!id || !profile) return;
-    const data = await api.get(`/customers/${id}/dpdp-export`);
-    const blob = new Blob([JSON.stringify(data, null, 2)], { type: 'application/json' });
-    const url = URL.createObjectURL(blob);
-    const a = document.createElement('a');
-    a.href = url;
-    a.download = `${profile.customer_code}-dpdp-export.json`;
-    a.click();
-    URL.revokeObjectURL(url);
+  const handleAddFollowup = async (e: React.FormEvent) => {
+    e.preventDefault();
+    await storeApi.addFollowup(customer.id, fuType, fuDate, fuNotes);
+    setFuNotes('');
+    await load();
   };
 
-  const archiveCustomer = async () => {
-    if (!id) return;
-    await api.del(`/customers/${id}`);
-    navigate('/customers');
+  const handleGenerateAi = async () => {
+    const context = `Group: ${customer.group_tag}, Loyalty: ${customer.loyalty_points} pts, Notes: ${customer.notes}`;
+    const res = await storeApi.generateAiDraft(customer.full_name, context, aiPrompt);
+    setAiDraft(res.draft);
+    setAiInfo(
+      res.configured
+        ? `Generated via ${res.provider}`
+        : 'AI template hook ready — add GEMINI_API_KEY in server/.env for full generative personalization.'
+    );
   };
 
-  if (loading) return <LoadingState />;
-  if (!profile) return <AlertBanner kind="error" message={error || 'Customer not found'} />;
+  const waUrl = `https://wa.me/${customer.mobile.replace(/\D/g, '').replace(/^(\d{10})$/, '91$1')}?text=${encodeURIComponent(
+    aiDraft || `Hello ${customer.full_name}, greetings from OPTIVISION Opticals.`
+  )}`;
+  const mailtoUrl = `mailto:${customer.email}?subject=${encodeURIComponent('OPTIVISION Opticals Update')}&body=${encodeURIComponent(
+    aiDraft || `Hello ${customer.full_name},\n\nThank you for visiting OPTIVISION Opticals.`
+  )}`;
 
   return (
-    <div className="space-y-5">
+    <div className="space-y-6">
       <div className="flex flex-wrap items-center justify-between gap-3">
-        <div>
-          <div className="flex items-center gap-2">
-            <h1 className="text-xl font-bold text-slate-900">{profile.full_name}</h1>
-            <Badge tone="info">{profile.customer_code}</Badge>
-            <Badge tone="success">{profile.loyalty_tier} · {profile.loyalty_points} pts</Badge>
+        <div className="flex items-center gap-3">
+          <Link to="/customers" className="rounded-lg border border-slate-200 bg-white p-2 text-slate-700 hover:bg-slate-50">
+            <ArrowLeft className="h-4 w-4" />
+          </Link>
+          <div>
+            <h1 className="text-xl font-bold text-slate-900">{customer.full_name}</h1>
+            <p className="text-xs text-slate-500">
+              {customer.customer_code} • {customer.mobile} • {customer.email || 'No email'} • {customer.city || '—'}
+            </p>
           </div>
-          <p className="mt-1 text-xs text-slate-500">
-            Mobile: {profile.mobile} · Email: {profile.email || '—'} · Referral Code: {profile.referral_code}
-          </p>
         </div>
-        <div className="flex gap-2">
-          <Button variant="secondary" size="sm" onClick={() => setFamOpen(true)}>
-            <UserPlus className="h-3.5 w-3.5" /> Add Family Member
-          </Button>
-          <Button variant="secondary" size="sm" onClick={exportDpdp}>
-            <Download className="h-3.5 w-3.5" /> DPDP Data Export
-          </Button>
-          <Button variant="danger" size="sm" onClick={() => setConfirmDel(true)}>
-            <Trash2 className="h-3.5 w-3.5" /> Archive / Erase
-          </Button>
+
+        <div className="flex flex-wrap items-center gap-2">
+          <select
+            value={customer.group_tag}
+            onChange={(e) => handleGroupChange(e.target.value)}
+            className={`${inputCls} w-auto`}
+          >
+            {CUSTOMER_GROUPS.map((g) => <option key={g} value={g}>{g}</option>)}
+          </select>
+          <a href={waUrl} target="_blank" rel="noreferrer">
+            <Button size="sm" variant="secondary">
+              <MessageSquare className="h-3.5 w-3.5" /> WhatsApp
+            </Button>
+          </a>
+          {customer.email && (
+            <a href={mailtoUrl}>
+              <Button size="sm" variant="secondary">
+                <Mail className="h-3.5 w-3.5" /> Email
+              </Button>
+            </a>
+          )}
         </div>
       </div>
 
-      <div className="grid grid-cols-1 gap-5 lg:grid-cols-2">
-        <Card title="Prescriptions History">
-          {profile.prescriptions.length === 0 ? (
-            <p className="text-xs text-slate-500">No eye prescriptions recorded yet.</p>
-          ) : (
-            <ul className="divide-y divide-slate-100 text-sm">
-              {profile.prescriptions.map((rx) => (
-                <li key={rx.id} className="flex items-center justify-between py-2">
-                  <div>
-                    <span className="font-semibold text-slate-800">{rx.prescription_code} (v{rx.current_version})</span>
-                    <p className="text-xs text-slate-500">{rx.prescribing_professional} · {formatDateIST(rx.prescription_date)}</p>
-                  </div>
-                  <Button size="sm" variant="secondary" onClick={() => api.downloadBlob(`/prescriptions/${rx.id}/pdf`, `${rx.prescription_code}.pdf`)}>
-                    PDF
-                  </Button>
-                </li>
-              ))}
-            </ul>
-          )}
+      {alert && <AlertBanner tone={alert.tone} message={alert.text} onClose={() => setAlert(null)} />}
+
+      <div className="grid grid-cols-1 gap-6 lg:grid-cols-3">
+        <Card title="CRM Snapshot">
+          <div className="space-y-2 text-sm">
+            <div className="flex justify-between">
+              <span className="text-slate-500">Segment Group</span>
+              <Badge tone={statusTone(customer.group_tag)}>{customer.group_tag}</Badge>
+            </div>
+            <div className="flex justify-between">
+              <span className="text-slate-500">Loyalty Points</span>
+              <span className="font-semibold">{customer.loyalty_points} pts ({customer.loyalty_tier})</span>
+            </div>
+            <div className="flex justify-between">
+              <span className="text-slate-500">Referral Code</span>
+              <code className="rounded bg-slate-100 px-1.5 py-0.5 text-xs">{customer.referral_code}</code>
+            </div>
+            <div className="pt-2 text-xs text-slate-600">
+              <p className="font-semibold text-slate-800">Notes</p>
+              <p>{customer.notes || 'No CRM notes recorded.'}</p>
+            </div>
+          </div>
         </Card>
 
-        <Card title="Optical Orders & Invoices">
-          <div className="space-y-3 text-sm">
-            {profile.orders.map((o) => (
-              <div key={o.id} className="flex items-center justify-between rounded-lg border border-slate-100 bg-slate-50 px-3 py-2">
-                <div>
-                  <span className="font-semibold">{o.order_number}</span> ({o.order_type})
-                  <p className="text-xs text-slate-500">{formatDateIST(o.order_date)} · Bal {formatINR(o.balance_due)}</p>
-                </div>
-                <Badge tone={statusTone(o.status)}>{o.status}</Badge>
-              </div>
-            ))}
-            {profile.invoices.map((i) => (
-              <div key={i.id} className="flex items-center justify-between rounded-lg border border-slate-100 px-3 py-2">
-                <div>
-                  <span className="font-semibold">{i.invoice_number}</span> · {formatINR(i.grand_total)}
-                  <p className="text-xs text-slate-500">{formatDateIST(i.invoice_date)} · Due {formatINR(i.outstanding_amount)}</p>
-                </div>
-                <Badge tone={statusTone(i.payment_status)}>{i.payment_status}</Badge>
-              </div>
-            ))}
-            {profile.orders.length === 0 && profile.invoices.length === 0 && (
-              <p className="text-xs text-slate-500">No orders or invoices yet.</p>
+        <Card title="AI CRM Assistant Hook" subtitle="Draft personalized checkup or balance messages" className="lg:col-span-2">
+          <div className="space-y-3">
+            <div className="flex flex-wrap gap-2">
+              <input
+                value={aiPrompt}
+                onChange={(e) => setAiPrompt(e.target.value)}
+                placeholder="Instruction for AI draft…"
+                className={`${inputCls} flex-1`}
+              />
+              <Button type="button" size="sm" onClick={handleGenerateAi}>
+                <Sparkles className="h-3.5 w-3.5" /> Draft Message
+              </Button>
+            </div>
+            {aiInfo && <p className="text-xs text-blue-700">{aiInfo}</p>}
+            {aiDraft && (
+              <textarea
+                rows={4}
+                value={aiDraft}
+                onChange={(e) => setAiDraft(e.target.value)}
+                className={inputCls}
+              />
             )}
           </div>
         </Card>
+      </div>
 
-        <Card title="Family Profiles & Follow-Ups">
-          <div className="space-y-3 text-sm">
-            <div>
-              <p className="text-xs font-semibold uppercase text-slate-500">Family Members</p>
-              {profile.family_members.length === 0 ? (
-                <p className="mt-1 text-xs text-slate-400">None linked</p>
-              ) : (
-                profile.family_members.map((f) => (
-                  <p key={f.id} className="mt-1 text-slate-700">{f.full_name} ({f.relationship_type})</p>
-                ))
-              )}
-            </div>
-            <div className="border-t border-slate-100 pt-2">
-              <p className="text-xs font-semibold uppercase text-slate-500">Follow-ups</p>
-              {profile.followups.map((fu) => (
-                <div key={fu.id} className="mt-1 flex justify-between text-xs">
-                  <span>{fu.followup_type}: {fu.notes}</span>
-                  <Badge tone={statusTone(fu.status)}>{fu.status}</Badge>
-                </div>
-              ))}
-            </div>
-          </div>
+      <div className="grid grid-cols-1 gap-6 lg:grid-cols-2">
+        <Card title="Family Members">
+          <form onSubmit={handleAddFamily} className="mb-3 flex gap-2">
+            <input value={famName} onChange={(e) => setFamName(e.target.value)} placeholder="Member name" className={inputCls} />
+            <input value={famRel} onChange={(e) => setFamRel(e.target.value)} placeholder="Relation" className={`${inputCls} w-32`} />
+            <Button type="submit" size="sm">Add</Button>
+          </form>
+          <DataTable
+            rows={profile.familyMembers}
+            emptyTitle="No linked family members"
+            columns={[
+              { key: 'n', header: 'Name', render: (f) => f.full_name },
+              { key: 'r', header: 'Relationship', render: (f) => f.relationship_type },
+            ]}
+          />
         </Card>
 
-        <Card title="Communication & Payment Timeline">
-          <div className="space-y-2 text-xs">
-            {profile.payments.map((p) => (
-              <div key={p.id} className="flex justify-between rounded bg-emerald-50/70 px-3 py-2">
-                <span>Payment {p.receipt_number} ({p.payment_method})</span>
-                <span className="font-bold text-emerald-800">{formatINR(p.amount)} · {formatDateTimeIST(p.paid_at)}</span>
-              </div>
-            ))}
-            {profile.communications.map((c) => (
-              <div key={c.id} className="rounded border border-slate-100 p-2">
-                <div className="flex justify-between">
-                  <span className="font-semibold">{c.channel}</span>
-                  <Badge tone={statusTone(c.delivery_status)}>{c.delivery_status}</Badge>
-                </div>
-                <p className="mt-1 text-slate-600">{c.rendered_message}</p>
-              </div>
-            ))}
-          </div>
+        <Card title="Follow-Up Reminders">
+          <form onSubmit={handleAddFollowup} className="mb-3 grid grid-cols-1 gap-2 sm:grid-cols-3">
+            <input value={fuType} onChange={(e) => setFuType(e.target.value)} placeholder="Follow-up type" className={inputCls} />
+            <input type="date" value={fuDate} onChange={(e) => setFuDate(e.target.value)} className={inputCls} />
+            <Button type="submit" size="sm">Schedule</Button>
+          </form>
+          <DataTable
+            rows={profile.followups}
+            emptyTitle="No follow-ups scheduled"
+            columns={[
+              { key: 't', header: 'Type', render: (f) => f.followup_type },
+              { key: 'd', header: 'Due', render: (f) => formatDateIST(f.due_date) },
+              {
+                key: 's',
+                header: 'Status',
+                render: (f) => (
+                  <button
+                    onClick={() => storeApi.toggleFollowupDone(f.id, f.status === 'OPEN' ? 'DONE' : 'OPEN').then(load)}
+                    className="cursor-pointer"
+                  >
+                    <Badge tone={statusTone(f.status)}>{f.status}</Badge>
+                  </button>
+                ),
+              },
+            ]}
+          />
         </Card>
       </div>
 
-      <Modal open={famOpen} title="Add Family Member" onClose={() => setFamOpen(false)} maxWidth="max-w-md">
-        <form onSubmit={addFamily} className="space-y-3">
-          <Field label="Full Name"><input required value={famName} onChange={(e) => setFamName(e.target.value)} className={inputCls} /></Field>
-          <Field label="Relationship"><input required value={famRel} onChange={(e) => setFamRel(e.target.value)} className={inputCls} /></Field>
-          <Button type="submit">Save Family Member</Button>
-        </form>
-      </Modal>
+      <Card title="Invoices & Payments">
+        <DataTable
+          rows={profile.invoices}
+          emptyTitle="No invoices for this customer"
+          columns={[
+            { key: 'inv', header: 'Invoice #', render: (i) => i.invoice_number },
+            { key: 'dt', header: 'Date', render: (i) => formatDateIST(i.invoice_date) },
+            { key: 'tot', header: 'Total', align: 'right', render: (i) => formatINR(i.grand_total) },
+            { key: 'bal', header: 'Balance', align: 'right', render: (i) => formatINR(i.balance_due) },
+            { key: 'st', header: 'Status', render: (i) => <Badge tone={statusTone(i.payment_status)}>{i.payment_status}</Badge> },
+          ]}
+        />
+      </Card>
 
-      <ConfirmDialog
-        open={confirmDel}
-        title="Archive & Disable Communications"
-        message="This will archive the customer profile and disable all automated communications under DPDP retention controls."
-        confirmLabel="Confirm Archive"
-        onConfirm={archiveCustomer}
-        onCancel={() => setConfirmDel(false)}
-      />
+      <Card title="Communication History">
+        <DataTable
+          rows={profile.communications}
+          emptyTitle="No push messages sent yet"
+          columns={[
+            { key: 'dt', header: 'Timestamp', render: (l) => formatDateTimeIST(l.sent_at) },
+            { key: 'ch', header: 'Channel', render: (l) => <Badge tone={statusTone(l.channel)}>{l.channel}</Badge> },
+            { key: 'msg', header: 'Message', render: (l) => <span className="line-clamp-2 text-xs">{l.message_body}</span> },
+            { key: 'st', header: 'Status', render: (l) => <Badge tone={statusTone(l.status)}>{l.status}</Badge> },
+          ]}
+        />
+      </Card>
     </div>
   );
 }

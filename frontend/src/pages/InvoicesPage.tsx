@@ -1,31 +1,37 @@
-import { useEffect, useState } from 'react';
-import { Download, Printer } from 'lucide-react';
-import { api } from '../lib/api';
-import { formatDateIST, formatINR } from '../lib/format';
-import type { Invoice } from '../types';
+import React, { useEffect, useState } from 'react';
+import { Ban, CreditCard, Download, Printer, Search } from 'lucide-react';
+import { storeApi } from '../lib/store';
+import { formatDateIST, formatDateTimeIST, formatINR } from '../lib/format';
+import type { CreditNote, Invoice, Payment } from '../types';
 import { AlertBanner, Badge, Button, Card, DataTable, Field, LoadingState, Modal, inputCls, statusTone } from '../components/ui';
 
 export function InvoicesPage() {
-  const [invoices, setInvoices] = useState<Invoice[]>([]);
-  const [q, setQ] = useState('');
   const [loading, setLoading] = useState(true);
-  const [error, setError] = useState<string | null>(null);
-  const [success, setSuccess] = useState<string | null>(null);
+  const [tab, setTab] = useState<'INVOICES' | 'PAYMENTS' | 'CREDIT_NOTES'>('INVOICES');
+  const [q, setQ] = useState('');
+  const [invoices, setInvoices] = useState<Invoice[]>([]);
+  const [payments, setPayments] = useState<Payment[]>([]);
+  const [creditNotes, setCreditNotes] = useState<CreditNote[]>([]);
+  const [alert, setAlert] = useState<{ tone: 'success' | 'error'; text: string } | null>(null);
 
   const [payInv, setPayInv] = useState<Invoice | null>(null);
-  const [payAmt, setPayAmt] = useState('');
-  const [payMethod, setPayMethod] = useState('UPI');
+  const [payAmount, setPayAmount] = useState('');
+  const [payMethod, setPayMethod] = useState<'CASH' | 'UPI' | 'CARD' | 'BANK_TRANSFER'>('UPI');
 
   const [cancelInv, setCancelInv] = useState<Invoice | null>(null);
   const [cancelReason, setCancelReason] = useState('');
-  const [refundAmt, setRefundAmt] = useState('0');
 
   const load = async () => {
     setLoading(true);
     try {
-      setInvoices(await api.get<Invoice[]>(`/invoices?q=${encodeURIComponent(q)}`));
-    } catch (e) {
-      setError(e instanceof Error ? e.message : 'Failed to load invoices');
+      const [invs, pays, cns] = await Promise.all([
+        storeApi.listInvoices(q),
+        storeApi.listPayments(),
+        storeApi.listCreditNotes(),
+      ]);
+      setInvoices(invs);
+      setPayments(pays);
+      setCreditNotes(cns);
     } finally {
       setLoading(false);
     }
@@ -35,111 +41,198 @@ export function InvoicesPage() {
     load();
   }, []);
 
-  const collectBalance = async (e: React.FormEvent) => {
+  const handleCollectBalance = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!payInv) return;
     try {
-      await api.post('/payments', {
-        customer_id: payInv.customer_id,
-        invoice_id: payInv.id,
-        order_id: payInv.order_id,
-        payment_method: payMethod,
-        payment_kind: 'BALANCE',
-        amount: payAmt,
-        idempotency_key: `bal-${payInv.id}-${Date.now()}`,
-      });
+      await storeApi.collectBalance(payInv.id, payInv.customer_id, payInv.customer_name, payMethod, parseFloat(payAmount));
       setPayInv(null);
-      setSuccess('Balance payment collected.');
-      load();
+      setAlert({ tone: 'success', text: `Collected balance for ${payInv.invoice_number}.` });
+      await load();
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Payment failed');
+      setAlert({ tone: 'error', text: err instanceof Error ? err.message : 'Payment failed' });
     }
   };
 
-  const submitCancel = async (e: React.FormEvent) => {
+  const handleCancelInvoice = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!cancelInv) return;
     try {
-      const res = await api.post<{ credit_note_number: string }>(`/invoices/${cancelInv.id}/cancel`, {
-        reason: cancelReason,
-        refund_amount: refundAmt,
-        refund_method: 'UPI',
-      });
+      const cn = await storeApi.cancelInvoice(cancelInv.id, cancelReason);
       setCancelInv(null);
       setCancelReason('');
-      setSuccess(`Invoice cancelled and Credit Note ${res.credit_note_number} issued.`);
-      load();
+      setAlert({ tone: 'success', text: `Invoice cancelled and Credit Note ${cn.credit_note_number} issued.` });
+      await load();
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Cancellation failed');
+      setAlert({ tone: 'error', text: err instanceof Error ? err.message : 'Cancellation failed' });
     }
   };
 
   return (
     <div className="space-y-5">
-      <div>
-        <h1 className="text-xl font-bold text-slate-900">Invoices, Collections &amp; Credit Notes</h1>
-        <p className="text-xs text-slate-500">Immutable GST invoices · Balance payments · Controlled cancellation &amp; refunds</p>
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <div>
+          <h1 className="text-xl font-bold text-slate-900">Invoices, Payments & Refunds</h1>
+          <p className="text-xs text-slate-500">Tax invoices, balance collection, credit notes & thermal/A4 PDF receipts</p>
+        </div>
+        <div className="flex gap-2">
+          {(['INVOICES', 'PAYMENTS', 'CREDIT_NOTES'] as const).map((t) => (
+            <button
+              key={t}
+              onClick={() => setTab(t)}
+              className={`rounded-lg px-3 py-1.5 text-xs font-medium ${
+                tab === t ? 'bg-blue-700 text-white' : 'border border-slate-200 bg-white text-slate-700'
+              }`}
+            >
+              {t.replace('_', ' ')}
+            </button>
+          ))}
+        </div>
       </div>
 
-      <AlertBanner kind="error" message={error} onClose={() => setError(null)} />
-      <AlertBanner kind="success" message={success} onClose={() => setSuccess(null)} />
+      {alert && <AlertBanner tone={alert.tone} message={alert.text} onClose={() => setAlert(null)} />}
 
       <Card>
-        <div className="mb-4 flex gap-2">
-          <input value={q} onChange={(e) => setQ(e.target.value)} placeholder="Search invoice #, customer…" className={`${inputCls} max-w-md`} />
-          <Button variant="secondary" onClick={load}>Search</Button>
-        </div>
+        {tab === 'INVOICES' && (
+          <>
+            <form
+              onSubmit={(e) => {
+                e.preventDefault();
+                load();
+              }}
+              className="mb-4 flex gap-2"
+            >
+              <div className="relative flex-1">
+                <Search className="pointer-events-none absolute left-3 top-2.5 h-4 w-4 text-slate-400" />
+                <input
+                  value={q}
+                  onChange={(e) => setQ(e.target.value)}
+                  placeholder="Search invoice number or customer…"
+                  className={`${inputCls} pl-9`}
+                />
+              </div>
+              <Button type="submit" size="sm" variant="secondary">Search</Button>
+            </form>
 
-        {loading ? <LoadingState /> : (
+            {loading ? (
+              <LoadingState label="Loading invoices…" />
+            ) : (
+              <DataTable
+                rows={invoices}
+                emptyTitle="No invoices issued"
+                columns={[
+                  { key: 'num', header: 'Invoice #', render: (i) => <span className="font-semibold">{i.invoice_number}</span> },
+                  { key: 'dt', header: 'Date', render: (i) => formatDateIST(i.invoice_date) },
+                  { key: 'c', header: 'Customer', render: (i) => i.customer_name },
+                  { key: 'tot', header: 'Total', align: 'right', render: (i) => formatINR(i.grand_total) },
+                  { key: 'bal', header: 'Balance', align: 'right', render: (i) => formatINR(i.balance_due) },
+                  {
+                    key: 'st',
+                    header: 'Status',
+                    render: (i) => (
+                      <Badge tone={statusTone(i.status === 'CANCELLED' ? 'CANCELLED' : i.payment_status)}>
+                        {i.status === 'CANCELLED' ? 'CANCELLED' : i.payment_status}
+                      </Badge>
+                    ),
+                  },
+                  {
+                    key: 'act',
+                    header: 'Actions',
+                    render: (i) => (
+                      <div className="flex flex-wrap gap-1.5">
+                        <Button size="sm" variant="ghost" onClick={() => storeApi.downloadInvoicePdf(i, false)}>
+                          <Download className="h-3.5 w-3.5" /> A4
+                        </Button>
+                        <Button size="sm" variant="ghost" onClick={() => storeApi.downloadInvoicePdf(i, true)}>
+                          <Printer className="h-3.5 w-3.5" /> 80mm
+                        </Button>
+                        {i.status !== 'CANCELLED' && parseFloat(i.balance_due) > 0 && (
+                          <Button
+                            size="sm"
+                            variant="secondary"
+                            onClick={() => {
+                              setPayInv(i);
+                              setPayAmount(i.balance_due);
+                            }}
+                          >
+                            <CreditCard className="h-3.5 w-3.5" /> Collect
+                          </Button>
+                        )}
+                        {i.status !== 'CANCELLED' && (
+                          <Button size="sm" variant="danger" onClick={() => setCancelInv(i)}>
+                            <Ban className="h-3.5 w-3.5" /> Cancel
+                          </Button>
+                        )}
+                      </div>
+                    ),
+                  },
+                ]}
+              />
+            )}
+          </>
+        )}
+
+        {tab === 'PAYMENTS' && (
           <DataTable
-            rows={invoices}
+            rows={payments}
+            emptyTitle="No payment receipts recorded"
             columns={[
-              { header: 'Invoice #', render: (i) => <div><span className="font-semibold">{i.invoice_number}</span><p className="text-xs text-slate-500">{formatDateIST(i.invoice_date)}</p></div> },
-              { header: 'Customer', render: (i) => i.customer_name },
-              { header: 'Total / Paid', render: (i) => `${formatINR(i.grand_total)} / ${formatINR(i.amount_paid)}` },
-              { header: 'Outstanding', render: (i) => formatINR(i.outstanding_amount) },
-              { header: 'Status', render: (i) => <Badge tone={statusTone(i.status === 'CANCELLED' ? 'CANCELLED' : i.payment_status)}>{i.status === 'CANCELLED' ? 'CANCELLED' : i.payment_status}</Badge> },
-              {
-                header: 'Actions',
-                render: (i) => (
-                  <div className="flex flex-wrap gap-1.5">
-                    <Button size="sm" variant="secondary" onClick={() => api.downloadBlob(`/invoices/${i.id}/pdf`, `${i.invoice_number}.pdf`)}>
-                      <Download className="h-3.5 w-3.5" /> A4
-                    </Button>
-                    <Button size="sm" variant="ghost" onClick={() => api.downloadBlob(`/invoices/${i.id}/pdf?thermal=true`, `${i.invoice_number}-thermal.pdf`)}>
-                      <Printer className="h-3.5 w-3.5" /> 80mm
-                    </Button>
-                    {i.status === 'ISSUED' && parseFloat(i.outstanding_amount) > 0 && (
-                      <Button size="sm" onClick={() => { setPayInv(i); setPayAmt(i.outstanding_amount); }}>Collect</Button>
-                    )}
-                    {i.status === 'ISSUED' && (
-                      <Button size="sm" variant="danger" onClick={() => { setCancelInv(i); setRefundAmt(i.amount_paid); }}>Cancel</Button>
-                    )}
-                  </div>
-                ),
-              },
+              { key: 'r', header: 'Receipt #', render: (p) => p.receipt_number },
+              { key: 'd', header: 'Date & Time', render: (p) => formatDateTimeIST(p.payment_date) },
+              { key: 'c', header: 'Customer', render: (p) => p.customer_name },
+              { key: 'm', header: 'Method', render: (p) => p.payment_method },
+              { key: 'a', header: 'Amount', align: 'right', render: (p) => formatINR(p.amount) },
+              { key: 's', header: 'Status', render: (p) => <Badge tone={statusTone(p.status)}>{p.status}</Badge> },
+            ]}
+          />
+        )}
+
+        {tab === 'CREDIT_NOTES' && (
+          <DataTable
+            rows={creditNotes}
+            emptyTitle="No credit notes / refunds issued"
+            columns={[
+              { key: 'cn', header: 'Credit Note #', render: (c) => c.credit_note_number },
+              { key: 'inv', header: 'Invoice #', render: (c) => c.invoice_number },
+              { key: 'c', header: 'Customer', render: (c) => c.customer_name },
+              { key: 'a', header: 'Amount', align: 'right', render: (c) => formatINR(c.amount) },
+              { key: 'r', header: 'Reason', render: (c) => c.reason },
+              { key: 'd', header: 'Issued At', render: (c) => formatDateTimeIST(c.issued_at) },
             ]}
           />
         )}
       </Card>
 
-      <Modal open={!!payInv} title={`Collect Balance — ${payInv?.invoice_number || ''}`} onClose={() => setPayInv(null)} maxWidth="max-w-md">
-        <form onSubmit={collectBalance} className="space-y-3">
-          <Field label="Amount (₹)"><input type="number" step="0.01" required value={payAmt} onChange={(e) => setPayAmt(e.target.value)} className={inputCls} /></Field>
-          <Field label="Method">
-            <select value={payMethod} onChange={(e) => setPayMethod(e.target.value)} className={inputCls}>
-              <option value="UPI">UPI</option><option value="CASH">Cash</option><option value="CARD">Card</option><option value="BANK_TRANSFER">Bank Transfer</option>
+      <Modal open={Boolean(payInv)} onClose={() => setPayInv(null)} title={`Collect Balance — ${payInv?.invoice_number || ''}`}>
+        <form onSubmit={handleCollectBalance} className="space-y-3">
+          <Field label="Payment Method">
+            <select value={payMethod} onChange={(e) => setPayMethod(e.target.value as 'CASH' | 'UPI' | 'CARD' | 'BANK_TRANSFER')} className={inputCls}>
+              <option value="UPI">UPI</option>
+              <option value="CASH">Cash</option>
+              <option value="CARD">Card</option>
+              <option value="BANK_TRANSFER">Bank Transfer</option>
             </select>
           </Field>
-          <Button type="submit" className="w-full">Record Payment</Button>
+          <Field label="Amount (INR)" required>
+            <input type="number" step="0.01" required value={payAmount} onChange={(e) => setPayAmount(e.target.value)} className={inputCls} />
+          </Field>
+          <div className="flex justify-end gap-2 pt-2">
+            <Button type="button" variant="secondary" onClick={() => setPayInv(null)}>Cancel</Button>
+            <Button type="submit">Record Payment</Button>
+          </div>
         </form>
       </Modal>
 
-      <Modal open={!!cancelInv} title={`Cancel Invoice & Issue Credit Note — ${cancelInv?.invoice_number || ''}`} onClose={() => setCancelInv(null)} maxWidth="max-w-md">
-        <form onSubmit={submitCancel} className="space-y-3">
-          <Field label="Cancellation Reason *"><input required value={cancelReason} onChange={(e) => setCancelReason(e.target.value)} className={inputCls} /></Field>
-          <Field label="Refund Amount (₹)"><input type="number" step="0.01" min={0} value={refundAmt} onChange={(e) => setRefundAmt(e.target.value)} className={inputCls} /></Field>
-          <Button type="submit" variant="danger" className="w-full">Issue Credit Note &amp; Cancel</Button>
+      <Modal open={Boolean(cancelInv)} onClose={() => setCancelInv(null)} title={`Cancel Invoice & Issue Credit Note — ${cancelInv?.invoice_number || ''}`}>
+        <form onSubmit={handleCancelInvoice} className="space-y-3">
+          <p className="text-xs text-slate-600">Completed invoices are never deleted silently; cancelling generates an immutable Credit Note.</p>
+          <Field label="Cancellation / Refund Reason" required>
+            <textarea required rows={2} value={cancelReason} onChange={(e) => setCancelReason(e.target.value)} className={inputCls} />
+          </Field>
+          <div className="flex justify-end gap-2 pt-2">
+            <Button type="button" variant="secondary" onClick={() => setCancelInv(null)}>Back</Button>
+            <Button type="submit" variant="danger">Confirm Cancel & Issue Credit Note</Button>
+          </div>
         </form>
       </Modal>
     </div>

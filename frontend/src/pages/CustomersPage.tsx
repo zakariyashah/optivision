@@ -1,90 +1,110 @@
-import { useEffect, useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import { Link, useSearchParams } from 'react-router-dom';
-import { useForm } from 'react-hook-form';
-import { zodResolver } from '@hookform/resolvers/zod';
-import { z } from 'zod';
-import { GitMerge, Plus, Search } from 'lucide-react';
-import { api } from '../lib/api';
+import { Download, GitMerge, Plus, Search } from 'lucide-react';
+import { CUSTOMER_GROUPS, storeApi } from '../lib/store';
 import { formatDateIST } from '../lib/format';
 import type { Customer } from '../types';
-import { AlertBanner, Badge, Button, Card, DataTable, Field, LoadingState, Modal, inputCls } from '../components/ui';
-
-const custSchema = z.object({
-  full_name: z.string().min(2, 'Full name required'),
-  mobile: z.string().min(10, 'Valid 10-digit Indian mobile number required'),
-  email: z.string().email('Invalid email').optional().or(z.literal('')),
-  city: z.string().optional(),
-  category: z.string(),
-  whatsapp_opt_in: z.boolean(),
-  notes: z.string().optional(),
-});
-
-type CustForm = z.infer<typeof custSchema>;
+import { AlertBanner, Badge, Button, Card, DataTable, Field, LoadingState, Modal, inputCls, statusTone } from '../components/ui';
 
 export function CustomersPage() {
-  const [params] = useSearchParams();
-  const [q, setQ] = useState(params.get('q') || '');
-  const [rows, setRows] = useState<Customer[]>([]);
+  const [searchParams] = useSearchParams();
   const [loading, setLoading] = useState(true);
-  const [error, setError] = useState<string | null>(null);
-  const [success, setSuccess] = useState<string | null>(null);
-  const [openAdd, setOpenAdd] = useState(false);
-  const [openMerge, setOpenMerge] = useState(false);
-  const [primaryId, setPrimaryId] = useState('');
-  const [dupId, setDupId] = useState('');
+  const [customers, setCustomers] = useState<Customer[]>([]);
+  const [q, setQ] = useState(searchParams.get('q') || '');
+  const [groupFilter, setGroupFilter] = useState('ALL');
+  const [alert, setAlert] = useState<{ tone: 'success' | 'error'; text: string } | null>(null);
 
-  const { register, handleSubmit, reset, formState: { errors, isSubmitting } } = useForm<CustForm>({
-    resolver: zodResolver(custSchema),
-    defaultValues: { category: 'REGULAR', whatsapp_opt_in: true },
+  const [addOpen, setAddOpen] = useState(false);
+  const [mergeOpen, setMergeOpen] = useState(false);
+  const [primaryId, setPrimaryId] = useState('');
+  const [duplicateId, setDuplicateId] = useState('');
+
+  const [form, setForm] = useState({
+    full_name: '',
+    mobile: '',
+    email: '',
+    city: '',
+    category: 'Regular',
+    group_tag: 'General',
+    notes: '',
+    whatsapp_opt_in: true,
+    email_opt_in: true,
   });
 
-  const load = async (query = q) => {
+  const load = async () => {
     setLoading(true);
-    setError(null);
     try {
-      const res = await api.get<{ items: Customer[] }>(`/customers?q=${encodeURIComponent(query)}&page_size=200`);
-      setRows(res.items);
-    } catch (e) {
-      setError(e instanceof Error ? e.message : 'Failed to load customers');
+      const list = await storeApi.listCustomers(q, groupFilter);
+      setCustomers(list);
     } finally {
       setLoading(false);
     }
   };
 
   useEffect(() => {
-    load(params.get('q') || '');
-  }, [params]);
+    load();
+  }, [groupFilter]);
 
-  const onCreate = async (val: CustForm) => {
-    setError(null);
+  const handleSearchSubmit = (e: React.FormEvent) => {
+    e.preventDefault();
+    load();
+  };
+
+  const handleCreate = async (e: React.FormEvent) => {
+    e.preventDefault();
     try {
-      await api.post('/customers', {
-        ...val,
-        email: val.email || null,
+      await storeApi.createCustomer(form);
+      setAddOpen(false);
+      setForm({
+        full_name: '',
+        mobile: '',
+        email: '',
+        city: '',
+        category: 'Regular',
+        group_tag: 'General',
+        notes: '',
+        whatsapp_opt_in: true,
+        email_opt_in: true,
       });
-      setOpenAdd(false);
-      reset();
-      setSuccess('Customer registered successfully.');
+      setAlert({ tone: 'success', text: 'Customer profile registered.' });
       await load();
-    } catch (e) {
-      setError(e instanceof Error ? e.message : 'Could not create customer');
+    } catch (err) {
+      setAlert({ tone: 'error', text: err instanceof Error ? err.message : 'Unable to save customer' });
     }
   };
 
-  const onMerge = async (e: React.FormEvent) => {
+  const handleMerge = async (e: React.FormEvent) => {
     e.preventDefault();
-    setError(null);
     try {
-      const res = await api.post<{ message: string }>('/customers/merge', {
-        primary_customer_id: primaryId,
-        duplicate_customer_id: dupId,
-      });
-      setSuccess(res.message);
-      setOpenMerge(false);
+      await storeApi.mergeCustomers(primaryId, duplicateId);
+      setMergeOpen(false);
+      setAlert({ tone: 'success', text: 'Customer records merged successfully.' });
       await load();
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Merge failed');
+      setAlert({ tone: 'error', text: err instanceof Error ? err.message : 'Merge failed' });
     }
+  };
+
+  const exportCsv = () => {
+    const headers = ['Code', 'Name', 'Mobile', 'Email', 'City', 'Group', 'Loyalty Points', 'Registered'];
+    const rows = customers.map((c) => [
+      c.customer_code,
+      c.full_name,
+      c.mobile,
+      c.email,
+      c.city,
+      c.group_tag,
+      c.loyalty_points,
+      formatDateIST(c.registered_at),
+    ]);
+    const csv = [headers, ...rows].map((r) => r.map((x) => `"${String(x || '').replace(/"/g, '""')}"`).join(',')).join('\n');
+    const blob = new Blob([csv], { type: 'text/csv;charset=utf-8' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = 'optivision-customers.csv';
+    a.click();
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
   };
 
   return (
@@ -92,132 +112,170 @@ export function CustomersPage() {
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div>
           <h1 className="text-xl font-bold text-slate-900">Customers (CRM)</h1>
-          <p className="text-xs text-slate-500">Search by name, mobile number, or Customer ID · Duplicate prevention active</p>
+          <p className="text-xs text-slate-500">Customer profiles, segments/groups, opt-ins & 360° timelines</p>
         </div>
-        <div className="flex gap-2">
-          <Button variant="secondary" onClick={() => setOpenMerge(true)}>
+        <div className="flex flex-wrap gap-2">
+          <Button size="sm" variant="secondary" onClick={exportCsv}>
+            <Download className="h-4 w-4" /> Export CSV
+          </Button>
+          <Button size="sm" variant="secondary" onClick={() => setMergeOpen(true)}>
             <GitMerge className="h-4 w-4" /> Merge Duplicates
           </Button>
-          <Button onClick={() => setOpenAdd(true)}>
-            <Plus className="h-4 w-4" /> New Customer
+          <Button size="sm" onClick={() => setAddOpen(true)}>
+            <Plus className="h-4 w-4" /> Add Customer
           </Button>
         </div>
       </div>
 
-      <AlertBanner kind="error" message={error} onClose={() => setError(null)} />
-      <AlertBanner kind="success" message={success} onClose={() => setSuccess(null)} />
+      {alert && <AlertBanner tone={alert.tone} message={alert.text} onClose={() => setAlert(null)} />}
 
       <Card>
-        <form
-          onSubmit={(e) => {
-            e.preventDefault();
-            load();
-          }}
-          className="mb-4 flex gap-2"
-        >
-          <div className="relative flex-1 max-w-md">
+        <div className="mb-4 flex flex-wrap items-center gap-3">
+          <form onSubmit={handleSearchSubmit} className="relative flex-1 min-w-[220px]">
             <Search className="pointer-events-none absolute left-3 top-2.5 h-4 w-4 text-slate-400" />
             <input
               value={q}
               onChange={(e) => setQ(e.target.value)}
-              placeholder="Search name, 10-digit mobile, CUST-0001…"
+              placeholder="Search name, mobile, email, CUS code…"
               className={`${inputCls} pl-9`}
             />
-          </div>
-          <Button type="submit" variant="secondary">Search</Button>
-        </form>
+          </form>
+          <select
+            value={groupFilter}
+            onChange={(e) => setGroupFilter(e.target.value)}
+            className={`${inputCls} w-auto min-w-[180px]`}
+          >
+            <option value="ALL">All Customer Groups</option>
+            {CUSTOMER_GROUPS.map((g) => (
+              <option key={g} value={g}>{g}</option>
+            ))}
+          </select>
+          <Button size="sm" variant="secondary" onClick={load}>
+            Search
+          </Button>
+        </div>
 
         {loading ? (
-          <LoadingState />
+          <LoadingState label="Loading CRM directory…" />
         ) : (
           <DataTable
-            rows={rows}
+            rows={customers}
+            emptyTitle="No matching customers"
             columns={[
               {
+                key: 'name',
                 header: 'Customer',
                 render: (c) => (
                   <div>
                     <Link to={`/customers/${c.id}`} className="font-semibold text-blue-700 hover:underline">
                       {c.full_name}
                     </Link>
-                    <p className="text-xs text-slate-500">{c.customer_code}</p>
+                    <p className="text-xs text-slate-500">{c.customer_code} • {c.city || '—'}</p>
                   </div>
                 ),
               },
-              { header: 'Mobile', render: (c) => c.mobile },
-              { header: 'Category', render: (c) => <Badge tone="info">{c.category}</Badge> },
-              { header: 'Loyalty', render: (c) => `${c.loyalty_points} pts (${c.loyalty_tier})` },
-              { header: 'WhatsApp', render: (c) => <Badge tone={c.whatsapp_opt_in ? 'success' : 'warning'}>{c.whatsapp_opt_in ? 'Opted In' : 'Opted Out'}</Badge> },
-              { header: 'Registered', render: (c) => formatDateIST(c.registered_at) },
               {
-                header: 'Profile',
+                key: 'contact',
+                header: 'Mobile & Email',
                 render: (c) => (
-                  <Link to={`/customers/${c.id}`} className="text-xs font-semibold text-blue-700 hover:underline">
-                    View 360°
-                  </Link>
+                  <div className="text-xs">
+                    <p className="font-medium text-slate-800">{c.mobile}</p>
+                    <p className="text-slate-500">{c.email || '—'}</p>
+                  </div>
                 ),
+              },
+              {
+                key: 'group',
+                header: 'Group',
+                render: (c) => <Badge tone={statusTone(c.group_tag)}>{c.group_tag}</Badge>,
+              },
+              {
+                key: 'consent',
+                header: 'Opt-In',
+                render: (c) => (
+                  <div className="flex gap-1">
+                    {c.whatsapp_opt_in && <Badge tone="emerald">WA</Badge>}
+                    {c.email_opt_in && <Badge tone="blue">Email</Badge>}
+                  </div>
+                ),
+              },
+              {
+                key: 'points',
+                header: 'Loyalty',
+                render: (c) => <span className="text-xs font-medium">{c.loyalty_points} pts ({c.loyalty_tier})</span>,
+              },
+              {
+                key: 'reg',
+                header: 'Registered',
+                render: (c) => <span className="text-xs text-slate-500">{formatDateIST(c.registered_at)}</span>,
               },
             ]}
           />
         )}
       </Card>
 
-      <Modal open={openAdd} title="Register New Customer" onClose={() => setOpenAdd(false)}>
-        <form onSubmit={handleSubmit(onCreate)} className="grid grid-cols-1 gap-4 sm:grid-cols-2">
-          <Field label="Full Name *" error={errors.full_name?.message}>
-            <input {...register('full_name')} className={inputCls} />
-          </Field>
-          <Field label="Mobile Number *" error={errors.mobile?.message}>
-            <input {...register('mobile')} className={inputCls} placeholder="98XXXXXXXX" />
-          </Field>
-          <Field label="Email" error={errors.email?.message}>
-            <input {...register('email')} type="email" className={inputCls} />
-          </Field>
-          <Field label="City">
-            <input {...register('city')} className={inputCls} />
-          </Field>
-          <Field label="Category">
-            <select {...register('category')} className={inputCls}>
-              <option value="REGULAR">Regular</option>
-              <option value="VIP">VIP</option>
-              <option value="CORPORATE">Corporate</option>
-            </select>
-          </Field>
-          <div className="flex items-end pb-2">
-            <label className="flex items-center gap-2 text-sm text-slate-700">
-              <input type="checkbox" {...register('whatsapp_opt_in')} className="h-4 w-4 rounded" />
-              Customer consents to WhatsApp order updates
-            </label>
-          </div>
-          <div className="sm:col-span-2">
-            <Field label="Notes">
-              <textarea {...register('notes')} rows={2} className={inputCls} />
+      <Modal open={addOpen} onClose={() => setAddOpen(false)} title="Register Customer">
+        <form onSubmit={handleCreate} className="space-y-3">
+          <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+            <Field label="Full Name" required>
+              <input required value={form.full_name} onChange={(e) => setForm({ ...form, full_name: e.target.value })} className={inputCls} />
+            </Field>
+            <Field label="Mobile Number" required>
+              <input required value={form.mobile} onChange={(e) => setForm({ ...form, mobile: e.target.value })} className={inputCls} />
+            </Field>
+            <Field label="Email">
+              <input type="email" value={form.email} onChange={(e) => setForm({ ...form, email: e.target.value })} className={inputCls} />
+            </Field>
+            <Field label="City">
+              <input value={form.city} onChange={(e) => setForm({ ...form, city: e.target.value })} className={inputCls} />
+            </Field>
+            <Field label="Customer Group">
+              <select value={form.group_tag} onChange={(e) => setForm({ ...form, group_tag: e.target.value })} className={inputCls}>
+                {CUSTOMER_GROUPS.map((g) => <option key={g} value={g}>{g}</option>)}
+              </select>
+            </Field>
+            <Field label="Category">
+              <input value={form.category} onChange={(e) => setForm({ ...form, category: e.target.value })} className={inputCls} />
             </Field>
           </div>
-          <div className="sm:col-span-2 flex justify-end gap-2">
-            <Button type="button" variant="secondary" onClick={() => setOpenAdd(false)}>Cancel</Button>
-            <Button type="submit" disabled={isSubmitting}>{isSubmitting ? 'Saving…' : 'Register Customer'}</Button>
+          <Field label="CRM Notes">
+            <textarea rows={2} value={form.notes} onChange={(e) => setForm({ ...form, notes: e.target.value })} className={inputCls} />
+          </Field>
+          <div className="flex gap-4 text-xs text-slate-700">
+            <label className="flex items-center gap-1.5">
+              <input type="checkbox" checked={form.whatsapp_opt_in} onChange={(e) => setForm({ ...form, whatsapp_opt_in: e.target.checked })} />
+              WhatsApp Consent
+            </label>
+            <label className="flex items-center gap-1.5">
+              <input type="checkbox" checked={form.email_opt_in} onChange={(e) => setForm({ ...form, email_opt_in: e.target.checked })} />
+              Email Consent
+            </label>
+          </div>
+          <div className="flex justify-end gap-2 pt-2">
+            <Button type="button" variant="secondary" onClick={() => setAddOpen(false)}>Cancel</Button>
+            <Button type="submit">Save Customer</Button>
           </div>
         </form>
       </Modal>
 
-      <Modal open={openMerge} title="Merge Duplicate Customer Records" onClose={() => setOpenMerge(false)} maxWidth="max-w-lg">
-        <form onSubmit={onMerge} className="space-y-4">
-          <Field label="Primary Customer (Keep)">
+      <Modal open={mergeOpen} onClose={() => setMergeOpen(false)} title="Merge Duplicate Customer">
+        <form onSubmit={handleMerge} className="space-y-3">
+          <p className="text-xs text-slate-600">Moves prescriptions, invoices, payments & family members into the primary record.</p>
+          <Field label="Primary Customer (Keep)" required>
             <select required value={primaryId} onChange={(e) => setPrimaryId(e.target.value)} className={inputCls}>
-              <option value="">Select primary…</option>
-              {rows.map((c) => <option key={c.id} value={c.id}>{c.full_name} ({c.mobile})</option>)}
+              <option value="">-- Select Primary --</option>
+              {customers.map((c) => <option key={c.id} value={c.id}>{c.full_name} ({c.mobile})</option>)}
             </select>
           </Field>
-          <Field label="Duplicate Customer (Merge & Archive)">
-            <select required value={dupId} onChange={(e) => setDupId(e.target.value)} className={inputCls}>
-              <option value="">Select duplicate…</option>
-              {rows.map((c) => <option key={c.id} value={c.id}>{c.full_name} ({c.mobile})</option>)}
+          <Field label="Duplicate Customer (Remove)" required>
+            <select required value={duplicateId} onChange={(e) => setDuplicateId(e.target.value)} className={inputCls}>
+              <option value="">-- Select Duplicate --</option>
+              {customers.map((c) => <option key={c.id} value={c.id}>{c.full_name} ({c.mobile})</option>)}
             </select>
           </Field>
-          <div className="flex justify-end gap-2">
-            <Button type="button" variant="secondary" onClick={() => setOpenMerge(false)}>Cancel</Button>
-            <Button type="submit" variant="danger">Merge Records</Button>
+          <div className="flex justify-end gap-2 pt-2">
+            <Button type="button" variant="secondary" onClick={() => setMergeOpen(false)}>Cancel</Button>
+            <Button type="submit">Merge Profiles</Button>
           </div>
         </form>
       </Modal>
