@@ -4,7 +4,7 @@ import { zodResolver } from '@hookform/resolvers/zod';
 import { z } from 'zod';
 import { Glasses, Server } from 'lucide-react';
 import { useAuth } from '../lib/auth';
-import { api, getApiMode, getRemoteApiUrl, setServerConfig, type ApiMode } from '../lib/api';
+import { api, getApiMode, getRemoteApiUrl, setServerConfig, testRemoteHealth, type ApiMode } from '../lib/api';
 import { AlertBanner, Badge, Button, Field, Modal, inputCls } from '../components/ui';
 
 const loginSchema = z.object({
@@ -27,6 +27,7 @@ export function LoginPage() {
   const [error, setError] = useState<string | null>(null);
   const [mode, setMode] = useState<ApiMode>(getApiMode());
   const [remoteUrl, setRemoteUrl] = useState(getRemoteApiUrl());
+  const [healthMsg, setHealthMsg] = useState<string | null>(null);
   const [resetOpen, setResetOpen] = useState(false);
   const [resetEmail, setResetEmail] = useState('');
   const [resetMsg, setResetMsg] = useState<string | null>(null);
@@ -108,16 +109,36 @@ export function LoginPage() {
             </div>
           </div>
           {mode === 'remote' ? (
-            <div className="mt-2">
-              <input
-                value={remoteUrl}
-                onChange={(e) => {
-                  setRemoteUrl(e.target.value);
-                  setServerConfig('remote', e.target.value);
-                }}
-                placeholder="https://your-fastapi-host.com/api or /api"
-                className={`${inputCls} py-1.5 text-xs`}
-              />
+            <div className="mt-2 space-y-2">
+              <div className="flex gap-1.5">
+                <input
+                  value={remoteUrl}
+                  onChange={(e) => {
+                    setRemoteUrl(e.target.value);
+                    setServerConfig('remote', e.target.value);
+                  }}
+                  placeholder="https://optivision-api.onrender.com/api"
+                  className={`${inputCls} flex-1 py-1.5 text-xs`}
+                />
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="secondary"
+                  onClick={async () => {
+                    setHealthMsg(null);
+                    setError(null);
+                    try {
+                      const h = await testRemoteHealth(remoteUrl);
+                      setHealthMsg(`Connected to ${h.service} (${h.status}, ${h.timezone})`);
+                    } catch (err) {
+                      setError(err instanceof Error ? err.message : 'Cannot reach FastAPI server (check URL & CORS)');
+                    }
+                  }}
+                >
+                  Test
+                </Button>
+              </div>
+              {healthMsg && <p className="font-medium text-emerald-700">{healthMsg}</p>}
             </div>
           ) : (
             <p className="mt-1.5 text-slate-500">

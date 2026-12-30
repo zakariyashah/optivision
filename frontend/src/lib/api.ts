@@ -4,9 +4,31 @@ const DEFAULT_API_BASE = import.meta.env.VITE_API_BASE_URL || '/api';
 
 export type ApiMode = 'remote' | 'browser';
 
+function readApiParamFromUrl(): string | null {
+  if (typeof window === 'undefined') return null;
+  const search = new URLSearchParams(window.location.search);
+  const hashPart = window.location.hash.includes('?') ? window.location.hash.split('?')[1] : '';
+  const hashParams = new URLSearchParams(hashPart);
+  return search.get('api') || hashParams.get('api');
+}
+
+export function initApiFromUrl() {
+  const param = readApiParamFromUrl();
+  if (param && /^https?:\/\//i.test(param.trim())) {
+    const clean = param.trim().replace(/\/$/, '');
+    localStorage.setItem('optivision_api_url', clean.endsWith('/api') ? clean : `${clean}/api`);
+    localStorage.setItem('optivision_api_mode', 'remote');
+  }
+}
+
+initApiFromUrl();
+
 export function getApiMode(): ApiMode {
   const saved = localStorage.getItem('optivision_api_mode');
   if (saved === 'remote' || saved === 'browser') return saved;
+  if (import.meta.env.VITE_API_BASE_URL && /^https?:\/\//i.test(import.meta.env.VITE_API_BASE_URL)) {
+    return 'remote';
+  }
   if (typeof window !== 'undefined' && window.location.hostname.endsWith('github.io')) {
     return 'browser';
   }
@@ -20,8 +42,18 @@ export function getRemoteApiUrl(): string {
 export function setServerConfig(mode: ApiMode, remoteUrl?: string) {
   localStorage.setItem('optivision_api_mode', mode);
   if (remoteUrl !== undefined) {
-    localStorage.setItem('optivision_api_url', remoteUrl.trim() || DEFAULT_API_BASE);
+    const trimmed = remoteUrl.trim().replace(/\/$/, '');
+    const normalized = trimmed && /^https?:\/\//i.test(trimmed) && !trimmed.endsWith('/api') ? `${trimmed}/api` : trimmed;
+    localStorage.setItem('optivision_api_url', normalized || DEFAULT_API_BASE);
   }
+}
+
+export async function testRemoteHealth(remoteUrl: string): Promise<{ status: string; service: string; timezone: string }> {
+  const trimmed = remoteUrl.trim().replace(/\/$/, '');
+  const base = trimmed && /^https?:\/\//i.test(trimmed) && !trimmed.endsWith('/api') ? `${trimmed}/api` : trimmed || DEFAULT_API_BASE;
+  const resp = await fetch(`${base}/health`);
+  if (!resp.ok) throw new ApiError(`Health check failed (HTTP ${resp.status})`, resp.status);
+  return resp.json();
 }
 
 export class ApiError extends Error {
