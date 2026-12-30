@@ -12,6 +12,12 @@ export function createApp() {
   const corsRaw = process.env.BACKEND_CORS_ORIGINS || 'http://localhost:5173,http://localhost:3000,https://zakariyashah.github.io';
   const origins = corsRaw.split(',').map((s) => s.trim()).filter(Boolean);
 
+  app.use((req, res, next) => {
+    if (req.headers['access-control-request-private-network']) {
+      res.setHeader('Access-Control-Allow-Private-Network', 'true');
+    }
+    next();
+  });
   app.use(cors({ origin: origins, credentials: true }));
   app.use(express.json());
 
