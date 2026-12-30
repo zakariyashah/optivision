@@ -1,6 +1,7 @@
 import { generateLocalDownloadBlob, handleLocalRequest } from './localEngine';
 
-const DEFAULT_API_BASE = import.meta.env.VITE_API_BASE_URL || '/api';
+const DEFAULT_API_BASE =
+  import.meta.env.VITE_API_BASE_URL || 'https://avewyjvdicedsttjdquy.supabase.co/functions/v1/api';
 
 export type ApiMode = 'remote' | 'browser';
 
@@ -26,17 +27,13 @@ initApiFromUrl();
 export function getApiMode(): ApiMode {
   const saved = localStorage.getItem('optivision_api_mode');
   if (saved === 'remote' || saved === 'browser') return saved;
-  if (import.meta.env.VITE_API_BASE_URL && /^https?:\/\//i.test(import.meta.env.VITE_API_BASE_URL)) {
-    return 'remote';
-  }
-  if (typeof window !== 'undefined' && window.location.hostname.endsWith('github.io')) {
-    return 'browser';
-  }
   return 'remote';
 }
 
 export function getRemoteApiUrl(): string {
-  return localStorage.getItem('optivision_api_url') || DEFAULT_API_BASE;
+  const saved = localStorage.getItem('optivision_api_url');
+  if (!saved || saved === '/api') return DEFAULT_API_BASE;
+  return saved;
 }
 
 export function setServerConfig(mode: ApiMode, remoteUrl?: string) {
